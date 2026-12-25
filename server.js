@@ -1,0 +1,975 @@
+// Aplikasi Penjualan Perdana & Voucher Telkomsel — server mandiri untuk VPS.
+// Node.js 22+, Express, SQLite bawaan (node:sqlite). Tanpa build step.
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const express = require('express');
+const XLSX = require('xlsx');
+const { DatabaseSync } = require('node:sqlite');
+
+// ---------- Konfigurasi (.env sederhana) ----------
+const ROOT = __dirname;
+try {
+  for (const line of fs.readFileSync(path.join(ROOT, '.env'), 'utf8').split(/\r?\n/)) {
+    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/i);
+    if (m && !(m[1] in process.env)) process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
+  }
+} catch (_) { /* .env tidak wajib ada */ }
+const PORT = parseInt(process.env.PORT || '3000', 10);
+const SESSION_SECRET = process.env.SESSION_SECRET || 'rahasia-default-ganti-di-env';
+const TZ = 'Asia/Makassar';
+
+// ---------- Database ----------
+fs.mkdirSync(path.join(ROOT, 'data'), { recursive: true });
+const db = new DatabaseSync(path.join(ROOT, 'data', 'aplikasi.db'));
+db.exec(`
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS sf_members (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, regency TEXT NOT NULL DEFAULT '',
+  active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '',
+  pass_hash TEXT NOT NULL, salt TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('admin','kasir','sf')),
+  sf_member_id INTEGER REFERENCES sf_members(id), regency TEXT NOT NULL DEFAULT '',
+  active INTEGER NOT NULL DEFAULT 1, failed_attempts INTEGER NOT NULL DEFAULT 0,
+  locked_until INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS products (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'perdana',
+  brand TEXT NOT NULL DEFAULT '', price INTEGER NOT NULL DEFAULT 0, cost INTEGER NOT NULL DEFAULT 0,
+  stock INTEGER NOT NULL DEFAULT 0, min_stock INTEGER NOT NULL DEFAULT 5,
+  in_catalog INTEGER NOT NULL DEFAULT 1, active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE UNIQUE INDEX IF NOT EXISTS idx_products_name ON products (lower(name));
+CREATE TABLE IF NOT EXISTS product_prices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+  price INTEGER NOT NULL DEFAULT 0, cost INTEGER NOT NULL DEFAULT 0);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_prices_name ON product_prices (lower(name));
+CREATE TABLE IF NOT EXISTS outlets (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, external_id TEXT NOT NULL DEFAULT '', name TEXT NOT NULL,
+  regency TEXT NOT NULL DEFAULT '', sf_member_id INTEGER REFERENCES sf_members(id),
+  sf_name TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '',
+  active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS sales (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, visit_group TEXT NOT NULL,
+  sf_member_id INTEGER REFERENCES sf_members(id), outlet_id INTEGER REFERENCES outlets(id),
+  outlet_name TEXT NOT NULL DEFAULT '', regency TEXT NOT NULL DEFAULT '',
+  product_id INTEGER REFERENCES products(id), product_name TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT '', qty INTEGER NOT NULL DEFAULT 0,
+  unit_price INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0,
+  payment_method TEXT NOT NULL DEFAULT 'Tunai', note TEXT NOT NULL DEFAULT '',
+  sold_by INTEGER, sale_date TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS serials (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, product_id INTEGER NOT NULL REFERENCES products(id),
+  sn TEXT NOT NULL UNIQUE, msisdn TEXT NOT NULL DEFAULT '',
+  sf_member_id INTEGER REFERENCES sf_members(id),
+  status TEXT NOT NULL DEFAULT 'available' CHECK (status IN ('available','sold','out')),
+  sale_id INTEGER REFERENCES sales(id), created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS stock_moves (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, product_id INTEGER NOT NULL REFERENCES products(id),
+  type TEXT NOT NULL, qty INTEGER NOT NULL, note TEXT NOT NULL DEFAULT '',
+  user_id INTEGER, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+`);
+
+// ---------- Helper ----------
+const app = express();
+app.use(express.json({ limit: '30mb' }));
+app.use(express.static(path.join(ROOT, 'public')));
+
+const nowMs = () => Date.now();
+function todayWita() {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+}
+function hashPassword(password, salt) {
+  return crypto.pbkdf2Sync(password, salt, 120000, 32, 'sha256').toString('hex');
+}
+function newToken() { return crypto.randomBytes(32).toString('hex'); }
+function tokenHash(token) { return crypto.createHmac('sha256', SESSION_SECRET).update(token).digest('hex'); }
+function getSetting(key, fallback = '') {
+  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+  return row ? row.value : fallback;
+}
+function setSetting(key, value) {
+  db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, String(value));
+}
+function err(res, status, message) { return res.status(status).json({ ok: false, error: message }); }
+const clean = (v) => String(v ?? '').trim();
+const toInt = (v) => { const n = parseInt(String(v ?? '').replace(/[^\d-]/g, ''), 10); return Number.isFinite(n) ? n : 0; };
+
+// Sesi dari header Authorization: Bearer <token> atau cookie sesi.
+function currentUser(req) {
+  let token = '';
+  const auth = req.headers.authorization || '';
+  if (auth.startsWith('Bearer ')) token = auth.slice(7);
+  if (!token && req.headers.cookie) {
+    const m = req.headers.cookie.match(/(?:^|;\s*)sesi=([^;]+)/);
+    if (m) token = decodeURIComponent(m[1]);
+  }
+  if (!token) return null;
+  const row = db.prepare(
+    'SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ? AND u.active = 1'
+  ).get(tokenHash(token), nowMs());
+  return row || null;
+}
+function requireRole(...roles) {
+  return (req, res, next) => {
+    const user = currentUser(req);
+    if (!user) return err(res, 401, 'Silakan masuk lagi.');
+    if (roles.length && !roles.includes(user.role)) return err(res, 403, 'Akun Anda tidak punya akses ke menu ini.');
+    req.user = user;
+    next();
+  };
+}
+function publicUser(u) {
+  return { id: u.id, username: u.username, name: u.name, role: u.role, sfMemberId: u.sf_member_id, regency: u.regency, active: !!u.active };
+}
+function startSession(res, userId) {
+  const token = newToken();
+  db.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)')
+    .run(tokenHash(token), userId, nowMs() + 30 * 24 * 3600 * 1000);
+  res.setHeader('Set-Cookie', `sesi=${encodeURIComponent(token)}; HttpOnly; Path=/; Max-Age=${30 * 24 * 3600}; SameSite=Lax`);
+  return token;
+}
+
+// Cocokkan nama SF: ejaan persis diutamakan; beda kapitalisasi hanya bila tidak ambigu.
+function matchSfMember(name) {
+  const n = clean(name);
+  if (!n) return { member: null, ambiguous: false };
+  const exact = db.prepare('SELECT * FROM sf_members WHERE name = ?').all(n);
+  if (exact.length === 1) return { member: exact[0], ambiguous: false };
+  if (exact.length > 1) return { member: null, ambiguous: true };
+  const ci = db.prepare('SELECT * FROM sf_members WHERE lower(name) = lower(?)').all(n);
+  if (ci.length === 1) return { member: ci[0], ambiguous: false };
+  if (ci.length > 1) return { member: null, ambiguous: true };
+  return { member: null, ambiguous: false };
+}
+function priceForProductName(name) {
+  return db.prepare('SELECT * FROM product_prices WHERE lower(name) = lower(?)').get(clean(name)) || null;
+}
+function findOrCreateProduct(name, hasMsisdn) {
+  let p = db.prepare('SELECT * FROM products WHERE lower(name) = lower(?)').get(clean(name));
+  let created = false;
+  if (!p) {
+    const price = priceForProductName(name);
+    const lower = clean(name).toLowerCase();
+    const brand = lower.includes('byu') ? 'BYU' : lower.includes('simpati') ? 'Simpati' : 'Telkomsel';
+    const category = hasMsisdn ? 'perdana' : 'voucher';
+    const info = db.prepare('INSERT INTO products(name,category,brand,price,cost,in_catalog) VALUES(?,?,?,?,?,?)')
+      .run(clean(name), category, brand, price ? price.price : 0, price ? price.cost : 0, price && price.price > 0 ? 1 : 0);
+    p = db.prepare('SELECT * FROM products WHERE id = ?').get(Number(info.lastInsertRowid));
+    created = true;
+  }
+  return { product: p, created };
+}
+// Terapkan harga database harga ke produk bernama sama.
+function applyPriceBook(product) {
+  const price = priceForProductName(product.name);
+  if (!price) return product;
+  db.prepare('UPDATE products SET price = ?, cost = ?, in_catalog = CASE WHEN ? > 0 THEN 1 ELSE in_catalog END WHERE id = ?')
+    .run(price.price, price.cost, price.price, product.id);
+  return db.prepare('SELECT * FROM products WHERE id = ?').get(product.id);
+}
+
+// ---------- Baca file Excel/CSV (dikirim frontend sebagai base64) ----------
+function readRows(body) {
+  if (!body || !body.dataBase64) throw new Error('File tidak terkirim.');
+  const buf = Buffer.from(body.dataBase64, 'base64');
+  const wb = XLSX.read(buf, { type: 'buffer', raw: false });
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  if (!ws) throw new Error('File kosong.');
+  const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
+  return rows.map((r) => r.map((c) => clean(c))).filter((r) => r.some((c) => c !== ''));
+}
+// Petakan kolom berdasarkan header; tanpa header pakai urutan baku.
+function mapColumns(rows, spec) {
+  if (!rows.length) return { records: [], headerFound: false };
+  const header = rows[0].map((h) => h.toLowerCase());
+  const idx = {};
+  let found = 0;
+  for (const [key, aliases] of Object.entries(spec)) {
+    idx[key] = header.findIndex((h) => aliases.includes(h));
+    if (idx[key] >= 0) found++;
+  }
+  let dataRows = rows;
+  if (found >= 2) dataRows = rows.slice(1);
+  else Object.keys(spec).forEach((key, i) => { idx[key] = i; });
+  const records = dataRows.map((r) => {
+    const rec = {};
+    for (const key of Object.keys(spec)) rec[key] = idx[key] >= 0 ? clean(r[idx[key]]) : '';
+    return rec;
+  });
+  return { records, headerFound: found >= 2 };
+}
+function normalizeMsisdn(v) {
+  let d = clean(v).replace(/[^\d+]/g, '');
+  if (d.startsWith('+62')) d = '0' + d.slice(3);
+  else if (d.startsWith('62') && d.length > 10) d = '0' + d.slice(2);
+  else if (/^8\d{8,}$/.test(d)) d = '0' + d;
+  return d;
+}
+const validSn = (sn) => /^\d{8,25}$/.test(sn);
+const validMsisdn = (m) => /^0\d{9,14}$/.test(m);
+
+// ---------- Auth & katalog publik ----------
+app.get('/api/bootstrap', (req, res) => {
+  const userCount = db.prepare('SELECT COUNT(*) c FROM users').get().c;
+  const user = currentUser(req);
+  res.json({
+    ok: true, needsSetup: userCount === 0,
+    user: user ? publicUser(user) : null,
+    shopName: getSetting('shop_name', 'Toko Perdana & Voucher'),
+    whatsapp: getSetting('whatsapp', ''),
+  });
+});
+app.post('/api/setup-admin', (req, res) => {
+  if (db.prepare('SELECT COUNT(*) c FROM users').get().c > 0) return err(res, 400, 'Akun admin pertama sudah dibuat. Silakan masuk.');
+  const username = clean(req.body.username), name = clean(req.body.name) || username, password = String(req.body.password || '');
+  if (!username || password.length < 8) return err(res, 400, 'Username wajib diisi dan password minimal 8 karakter.');
+  const salt = crypto.randomBytes(16).toString('hex');
+  const info = db.prepare('INSERT INTO users(username,name,pass_hash,salt,role) VALUES(?,?,?,?,?)')
+    .run(username, name, hashPassword(password, salt), salt, 'admin');
+  const token = startSession(res, Number(info.lastInsertRowid));
+  res.json({ ok: true, token, user: publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(Number(info.lastInsertRowid))) });
+});
+app.post('/api/login', (req, res) => {
+  const username = clean(req.body.username), password = String(req.body.password || '');
+  const user = db.prepare('SELECT * FROM users WHERE lower(username) = lower(?)').get(username);
+  if (!user || !user.active) return err(res, 401, 'Username atau password salah.');
+  if (user.locked_until > nowMs()) {
+    const menit = Math.ceil((user.locked_until - nowMs()) / 60000);
+    return err(res, 429, `Akun terkunci karena 5x password salah. Coba lagi ${menit} menit lagi.`);
+  }
+  if (hashPassword(password, user.salt) !== user.pass_hash) {
+    const failed = user.failed_attempts + 1;
+    if (failed >= 5) db.prepare('UPDATE users SET failed_attempts = 0, locked_until = ? WHERE id = ?').run(nowMs() + 15 * 60000, user.id);
+    else db.prepare('UPDATE users SET failed_attempts = ? WHERE id = ?').run(failed, user.id);
+    return err(res, 401, 'Username atau password salah.');
+  }
+  db.prepare('UPDATE users SET failed_attempts = 0, locked_until = 0 WHERE id = ?').run(user.id);
+  const token = startSession(res, user.id);
+  res.json({ ok: true, token, user: publicUser(user) });
+});
+app.post('/api/logout', (req, res) => {
+  const auth = req.headers.authorization || '';
+  if (auth.startsWith('Bearer ')) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash(auth.slice(7)));
+  res.setHeader('Set-Cookie', 'sesi=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax');
+  res.json({ ok: true });
+});
+app.post('/api/change-password', requireRole(), (req, res) => {
+  const oldPass = String(req.body.oldPassword || ''), newPass = String(req.body.newPassword || '');
+  if (hashPassword(oldPass, req.user.salt) !== req.user.pass_hash) return err(res, 400, 'Password lama salah.');
+  if (newPass.length < 8) return err(res, 400, 'Password baru minimal 8 karakter.');
+  const salt = crypto.randomBytes(16).toString('hex');
+  db.prepare('UPDATE users SET pass_hash = ?, salt = ? WHERE id = ?').run(hashPassword(newPass, salt), salt, req.user.id);
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(req.user.id);
+  const token = startSession(res, req.user.id);
+  res.json({ ok: true, token });
+});
+app.get('/api/catalog', (req, res) => {
+  const products = db.prepare(
+    'SELECT id,name,category,brand,price,stock FROM products WHERE active = 1 AND in_catalog = 1 AND price > 0 ORDER BY category, name'
+  ).all();
+  res.json({ ok: true, shopName: getSetting('shop_name', 'Toko Perdana & Voucher'), whatsapp: getSetting('whatsapp', ''), products });
+});
+
+// ---------- Beranda (admin) ----------
+app.get('/api/dashboard', requireRole('admin'), (req, res) => {
+  const today = todayWita();
+  const agg = db.prepare('SELECT COALESCE(SUM(total),0) omzet, COALESCE(SUM(qty),0) qty, COUNT(*) trx FROM sales WHERE sale_date = ?').get(today);
+  const days = [];
+  for (let i = 13; i >= 0; i--) {
+    const d = new Date(Date.now() - i * 86400000);
+    const key = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+    const row = db.prepare('SELECT COALESCE(SUM(total),0) omzet, COALESCE(SUM(qty),0) qty FROM sales WHERE sale_date = ?').get(key);
+    days.push({ date: key, omzet: row.omzet, qty: row.qty });
+  }
+  const perType = db.prepare(
+    "SELECT category, COALESCE(SUM(qty),0) qty, COALESCE(SUM(total),0) omzet FROM sales WHERE substr(sale_date,1,7) = substr(?,1,7) GROUP BY category"
+  ).all(today);
+  const lowStock = db.prepare('SELECT id,name,stock,min_stock FROM products WHERE active = 1 AND stock <= min_stock ORDER BY stock, name').all();
+  const recent = db.prepare(
+    `SELECT s.*, m.name sf_name FROM sales s LEFT JOIN sf_members m ON m.id = s.sf_member_id ORDER BY s.id DESC LIMIT 10`
+  ).all();
+  res.json({ ok: true, today, omzet: agg.omzet, qty: agg.qty, trx: agg.trx, days, perType, lowStock, recent });
+});
+
+// ---------- Admin: pengguna & anggota SF ----------
+app.get('/api/users', requireRole('admin'), (req, res) => {
+  const users = db.prepare(
+    `SELECT u.*, m.name sf_name FROM users u LEFT JOIN sf_members m ON m.id = u.sf_member_id ORDER BY u.role, u.username`
+  ).all().map((u) => ({ ...publicUser(u), sfName: u.sf_name || '' }));
+  const sfMembers = db.prepare('SELECT * FROM sf_members ORDER BY name').all();
+  res.json({ ok: true, users, sfMembers });
+});
+app.post('/api/users', requireRole('admin'), (req, res) => {
+  const b = req.body;
+  const id = b.id ? Number(b.id) : null;
+  const username = clean(b.username), name = clean(b.name) || username, role = clean(b.role);
+  const sfMemberId = b.sfMemberId ? Number(b.sfMemberId) : null;
+  const regency = clean(b.regency);
+  const active = b.active === false ? 0 : 1;
+  if (!username || !['admin', 'kasir', 'sf'].includes(role)) return err(res, 400, 'Username dan role wajib benar.');
+  if (role === 'sf' && !sfMemberId) return err(res, 400, 'Role SF wajib dikaitkan ke anggota SF.');
+  if (role === 'kasir') {
+    if (!regency) return err(res, 400, 'Role kasir wajib punya kabupaten tugas.');
+    if (active) {
+      const clash = db.prepare("SELECT id FROM users WHERE role = 'kasir' AND active = 1 AND lower(regency) = lower(?) AND id IS NOT ?")
+        .get(regency, id);
+      if (clash) return err(res, 400, `Sudah ada kasir aktif untuk kabupaten ${regency}. Satu kasir aktif per kabupaten.`);
+    }
+  }
+  const dup = db.prepare('SELECT id FROM users WHERE lower(username) = lower(?) AND id IS NOT ?').get(username, id);
+  if (dup) return err(res, 400, 'Username sudah dipakai.');
+  if (id) {
+    db.prepare('UPDATE users SET username=?, name=?, role=?, sf_member_id=?, regency=?, active=? WHERE id=?')
+      .run(username, name, role, role === 'sf' ? sfMemberId : null, role === 'kasir' ? regency : '', active, id);
+    if (b.password) {
+      if (String(b.password).length < 8) return err(res, 400, 'Password minimal 8 karakter.');
+      const salt = crypto.randomBytes(16).toString('hex');
+      db.prepare('UPDATE users SET pass_hash=?, salt=?, failed_attempts=0, locked_until=0 WHERE id=?')
+        .run(hashPassword(String(b.password), salt), salt, id);
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+    }
+    return res.json({ ok: true, id });
+  }
+  if (!b.password || String(b.password).length < 8) return err(res, 400, 'Password minimal 8 karakter.');
+  const salt = crypto.randomBytes(16).toString('hex');
+  const info = db.prepare('INSERT INTO users(username,name,pass_hash,salt,role,sf_member_id,regency,active) VALUES(?,?,?,?,?,?,?,?)')
+    .run(username, name, hashPassword(String(b.password), salt), salt, role,
+      role === 'sf' ? sfMemberId : null, role === 'kasir' ? regency : '', active);
+  res.json({ ok: true, id: Number(info.lastInsertRowid) });
+});
+app.delete('/api/users/:id', requireRole('admin'), (req, res) => {
+  const id = Number(req.params.id);
+  if (id === req.user.id) return err(res, 400, 'Tidak bisa menghapus akun sendiri.');
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+  db.prepare('DELETE FROM users WHERE id = ?').run(id);
+  res.json({ ok: true });
+});
+app.post('/api/sf-members', requireRole('admin'), (req, res) => {
+  const id = req.body.id ? Number(req.body.id) : null;
+  const name = clean(req.body.name), regency = clean(req.body.regency);
+  const active = req.body.active === false ? 0 : 1;
+  if (!name) return err(res, 400, 'Nama SF wajib diisi.');
+  if (id) {
+    db.prepare('UPDATE sf_members SET name=?, regency=?, active=? WHERE id=?').run(name, regency, active, id);
+    return res.json({ ok: true, id });
+  }
+  const info = db.prepare('INSERT INTO sf_members(name,regency,active) VALUES(?,?,?)').run(name, regency, active);
+  res.json({ ok: true, id: Number(info.lastInsertRowid) });
+});
+app.delete('/api/sf-members/:id', requireRole('admin'), (req, res) => {
+  db.prepare('DELETE FROM sf_members WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+app.post('/api/settings', requireRole('admin'), (req, res) => {
+  setSetting('shop_name', clean(req.body.shopName));
+  setSetting('whatsapp', clean(req.body.whatsapp).replace(/[^\d]/g, ''));
+  res.json({ ok: true });
+});
+
+// ---------- Admin: produk, database harga, stok ----------
+app.get('/api/products', requireRole('admin'), (req, res) => {
+  const products = db.prepare('SELECT * FROM products ORDER BY category, name').all();
+  const prices = db.prepare('SELECT * FROM product_prices ORDER BY name').all();
+  const moves = db.prepare(
+    'SELECT sm.*, p.name product_name FROM stock_moves sm JOIN products p ON p.id = sm.product_id ORDER BY sm.id DESC LIMIT 50'
+  ).all();
+  const serialCounts = db.prepare(
+    `SELECT product_id, sf_member_id, COUNT(*) c FROM serials WHERE status = 'available' GROUP BY product_id, sf_member_id`
+  ).all();
+  res.json({ ok: true, products, prices, moves, serialCounts });
+});
+app.post('/api/products', requireRole('admin'), (req, res) => {
+  const b = req.body;
+  const id = b.id ? Number(b.id) : null;
+  const name = clean(b.name);
+  if (!name) return err(res, 400, 'Nama produk wajib diisi.');
+  const dup = db.prepare('SELECT id FROM products WHERE lower(name) = lower(?) AND id IS NOT ?').get(name, id);
+  if (dup) return err(res, 400, 'Nama produk sudah ada.');
+  const fields = [name, clean(b.category) || 'perdana', clean(b.brand), toInt(b.price), toInt(b.cost),
+    toInt(b.minStock), b.inCatalog === false ? 0 : 1, b.active === false ? 0 : 1];
+  let productId = id;
+  if (id) {
+    db.prepare('UPDATE products SET name=?,category=?,brand=?,price=?,cost=?,min_stock=?,in_catalog=?,active=? WHERE id=?')
+      .run(...fields, id);
+  } else {
+    const info = db.prepare('INSERT INTO products(name,category,brand,price,cost,stock,min_stock,in_catalog,active) VALUES(?,?,?,?,?,?,?,?,?)')
+      .run(fields[0], fields[1], fields[2], fields[3], fields[4], toInt(b.stock), fields[5], fields[6], fields[7]);
+    productId = Number(info.lastInsertRowid);
+  }
+  // Harga produk ikut tersimpan ke database harga per nama produk.
+  db.prepare(`INSERT INTO product_prices(name,price,cost) VALUES(?,?,?)
+              ON CONFLICT(lower(name)) DO UPDATE SET price=excluded.price, cost=excluded.cost`)
+    .run(name, toInt(b.price), toInt(b.cost));
+  res.json({ ok: true, id: productId });
+});
+app.delete('/api/products/:id', requireRole('admin'), (req, res) => {
+  db.prepare('DELETE FROM products WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+app.post('/api/prices', requireRole('admin'), (req, res) => {
+  const id = req.body.id ? Number(req.body.id) : null;
+  const name = clean(req.body.name);
+  if (!name) return err(res, 400, 'Nama produk wajib diisi.');
+  const price = toInt(req.body.price), cost = toInt(req.body.cost);
+  if (id) db.prepare('UPDATE product_prices SET name=?,price=?,cost=? WHERE id=?').run(name, price, cost, id);
+  else db.prepare(`INSERT INTO product_prices(name,price,cost) VALUES(?,?,?)
+                   ON CONFLICT(lower(name)) DO UPDATE SET price=excluded.price, cost=excluded.cost`).run(name, price, cost);
+  const product = db.prepare('SELECT * FROM products WHERE lower(name) = lower(?)').get(name);
+  if (product) applyPriceBook(product);
+  res.json({ ok: true });
+});
+app.delete('/api/prices/:id', requireRole('admin'), (req, res) => {
+  db.prepare('DELETE FROM product_prices WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+app.post('/api/prices/seed', requireRole('admin'), (req, res) => {
+  const rows = db.prepare('SELECT * FROM products WHERE price > 0').all();
+  let added = 0;
+  for (const p of rows) {
+    if (!priceForProductName(p.name)) {
+      db.prepare('INSERT INTO product_prices(name,price,cost) VALUES(?,?,?)').run(p.name, p.price, p.cost);
+      added++;
+    }
+  }
+  res.json({ ok: true, added });
+});
+app.post('/api/stock/adjust', requireRole('admin'), (req, res) => {
+  const productId = Number(req.body.productId), type = clean(req.body.type), qty = toInt(req.body.qty);
+  const product = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
+  if (!product) return err(res, 404, 'Produk tidak ditemukan.');
+  let delta = 0;
+  if (type === 'masuk') delta = Math.abs(qty);
+  else if (type === 'keluar') delta = -Math.abs(qty);
+  else if (type === 'opname') delta = qty - product.stock;
+  else return err(res, 400, 'Jenis mutasi harus masuk, keluar, atau opname.');
+  if (product.stock + delta < 0) return err(res, 400, 'Stok tidak cukup.');
+  db.exec('BEGIN');
+  try {
+    db.prepare('UPDATE products SET stock = stock + ? WHERE id = ?').run(delta, productId);
+    if (delta < 0) {
+      const olds = db.prepare(
+        "SELECT id FROM serials WHERE product_id = ? AND status = 'available' ORDER BY id LIMIT ?"
+      ).all(productId, -delta);
+      for (const s of olds) db.prepare("UPDATE serials SET status = 'out' WHERE id = ?").run(s.id);
+    }
+    db.prepare('INSERT INTO stock_moves(product_id,type,qty,note,user_id) VALUES(?,?,?,?,?)')
+      .run(productId, type, delta, clean(req.body.note), req.user.id);
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  res.json({ ok: true, stock: product.stock + delta });
+});
+app.get('/api/serials', requireRole('admin'), (req, res) => {
+  const q = clean(req.query.q);
+  const rows = db.prepare(
+    `SELECT s.*, p.name product_name, m.name sf_name FROM serials s
+     JOIN products p ON p.id = s.product_id LEFT JOIN sf_members m ON m.id = s.sf_member_id
+     WHERE (? = '' OR s.sn LIKE '%' || ? || '%' OR s.msisdn LIKE '%' || ? || '%')
+     ORDER BY s.id DESC LIMIT 300`
+  ).all(q, q, q);
+  res.json({ ok: true, serials: rows });
+});
+app.delete('/api/serials/:id', requireRole('admin'), (req, res) => {
+  const s = db.prepare('SELECT * FROM serials WHERE id = ?').get(Number(req.params.id));
+  if (!s) return err(res, 404, 'SN tidak ditemukan.');
+  if (s.status !== 'available') return err(res, 400, 'Hanya SN tersedia yang bisa dihapus.');
+  db.exec('BEGIN');
+  db.prepare('DELETE FROM serials WHERE id = ?').run(s.id);
+  db.prepare('UPDATE products SET stock = MAX(stock - 1, 0) WHERE id = ?').run(s.product_id);
+  db.exec('COMMIT');
+  res.json({ ok: true });
+});
+app.post('/api/serials/reassign', requireRole('admin'), (req, res) => {
+  const ids = Array.isArray(req.body.ids) ? req.body.ids.map(Number).filter(Boolean) : [];
+  const target = req.body.sfMemberId ? Number(req.body.sfMemberId) : null;
+  if (!ids.length) return err(res, 400, 'Pilih SN yang akan dipindahkan.');
+  const stmt = db.prepare("UPDATE serials SET sf_member_id = ? WHERE id = ? AND status = 'available'");
+  let moved = 0;
+  for (const id of ids) moved += Number(stmt.run(target, id).changes);
+  res.json({ ok: true, moved });
+});
+
+// ---------- Upload: database harga ----------
+app.post('/api/upload/prices', requireRole('admin'), (req, res) => {
+  let records;
+  try {
+    records = mapColumns(readRows(req.body), {
+      name: ['nama produk', 'produk', 'name'],
+      price: ['harga jual', 'harga', 'price'],
+      cost: ['harga modal', 'modal', 'cost'],
+    }).records;
+  } catch (e) { return err(res, 400, e.message); }
+  const valid = records.filter((r) => r.name);
+  if (req.body.preview) return res.json({ ok: true, preview: true, total: records.length, valid: valid.length, sample: valid.slice(0, 10) });
+  let inserted = 0, updated = 0;
+  db.exec('BEGIN');
+  try {
+    for (const r of valid) {
+      const exists = priceForProductName(r.name);
+      db.prepare(`INSERT INTO product_prices(name,price,cost) VALUES(?,?,?)
+                  ON CONFLICT(lower(name)) DO UPDATE SET price=excluded.price, cost=excluded.cost`)
+        .run(r.name, toInt(r.price), toInt(r.cost));
+      if (exists) updated++; else inserted++;
+      const product = db.prepare('SELECT * FROM products WHERE lower(name) = lower(?)').get(r.name);
+      if (product) applyPriceBook(product);
+    }
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  res.json({ ok: true, inserted, updated, skipped: records.length - valid.length });
+});
+
+// ---------- Upload: SN dari file ----------
+function analyzeSerialRows(records) {
+  const seen = new Set();
+  const rows = [], warnings = [];
+  for (const r of records) {
+    const name = clean(r.name), sn = clean(r.sn).replace(/\s/g, ''), msisdnRaw = clean(r.msisdn), sfName = clean(r.sf);
+    const msisdn = msisdnRaw ? normalizeMsisdn(msisdnRaw) : '';
+    const row = { name, sn, msisdn, sfName, status: 'ok', reason: '', sfMemberId: null };
+    if (!name || !sn) { row.status = 'invalid'; row.reason = 'Nama produk/SN kosong'; }
+    else if (!validSn(sn)) { row.status = 'invalid'; row.reason = 'SN tidak terbaca (pastikan kolom SN format Text, bukan notasi ilmiah Excel)'; }
+    else if (msisdn && !validMsisdn(msisdn)) { row.status = 'invalid'; row.reason = 'MSISDN tidak terbaca'; }
+    else if (seen.has(sn)) { row.status = 'duplicate'; row.reason = 'SN dobel di file'; }
+    else if (db.prepare('SELECT id FROM serials WHERE sn = ?').get(sn)) { row.status = 'duplicate'; row.reason = 'SN sudah ada di database'; }
+    else if (sfName) {
+      const { member, ambiguous } = matchSfMember(sfName);
+      if (ambiguous) { row.status = 'invalid'; row.reason = `Nama SF "${sfName}" ambigu (mirip beberapa anggota)`; }
+      else if (!member) { row.status = 'invalid'; row.reason = `Nama SF "${sfName}" tidak cocok dengan anggota SF mana pun`; }
+      else row.sfMemberId = member.id;
+    }
+    if (row.status === 'ok' && !msisdn && /perdana/i.test(name)) warnings.push(`Perdana tanpa MSISDN: ${name} · ${sn}`);
+    seen.add(sn);
+    rows.push(row);
+  }
+  return { rows, warnings };
+}
+app.post('/api/upload/serials-file', requireRole('admin'), (req, res) => {
+  let records;
+  try {
+    records = mapColumns(readRows(req.body), {
+      name: ['nama produk', 'produk', 'name'],
+      sn: ['sn', 'nomor serial', 'serial', 'serial number'],
+      msisdn: ['msisdn', 'nomor', 'no hp', 'nomor hp'],
+      sf: ['nama sf', 'sf'],
+    }).records;
+  } catch (e) { return err(res, 400, e.message); }
+  const { rows, warnings } = analyzeSerialRows(records);
+  const okRows = rows.filter((r) => r.status === 'ok');
+  const perProduct = {};
+  const perSf = {};
+  for (const r of okRows) {
+    perProduct[r.name] = (perProduct[r.name] || 0) + 1;
+    const key = r.sfName || '(stok kasir)';
+    perSf[key] = (perSf[key] || 0) + 1;
+  }
+  const unpriced = [...new Set(okRows.map((r) => r.name))].filter((n) => !priceForProductName(n));
+  const summary = {
+    total: rows.length, ready: okRows.length,
+    invalid: rows.filter((r) => r.status === 'invalid').length,
+    duplicate: rows.filter((r) => r.status === 'duplicate').length,
+    perProduct, perSf, unpriced, warnings,
+    problems: rows.filter((r) => r.status !== 'ok').slice(0, 30),
+  };
+  if (req.body.preview) return res.json({ ok: true, preview: true, ...summary });
+  let inserted = 0;
+  const createdProducts = [];
+  db.exec('BEGIN');
+  try {
+    const byProduct = {};
+    for (const r of okRows) {
+      const { product, created } = findOrCreateProduct(r.name, !!r.msisdn);
+      if (created) createdProducts.push(product.name);
+      const p = applyPriceBook(product);
+      db.prepare('INSERT INTO serials(product_id,sn,msisdn,sf_member_id) VALUES(?,?,?,?)')
+        .run(p.id, r.sn, r.msisdn, r.sfMemberId);
+      byProduct[p.id] = (byProduct[p.id] || 0) + 1;
+      inserted++;
+    }
+    for (const [pid, qty] of Object.entries(byProduct)) {
+      db.prepare('UPDATE products SET stock = stock + ? WHERE id = ?').run(qty, Number(pid));
+      db.prepare('INSERT INTO stock_moves(product_id,type,qty,note,user_id) VALUES(?,?,?,?,?)')
+        .run(Number(pid), 'masuk', qty, 'Upload SN dari file', req.user.id);
+    }
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  res.json({ ok: true, inserted, createdProducts: [...new Set(createdProducts)], ...summary });
+});
+// Upload SN manual: tempel teks, satu produk, satu SF (atau stok kasir).
+app.post('/api/upload/serials-manual', requireRole('admin'), (req, res) => {
+  const productId = Number(req.body.productId);
+  const sfMemberId = req.body.sfMemberId ? Number(req.body.sfMemberId) : null;
+  const product = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
+  if (!product) return err(res, 404, 'Produk tidak ditemukan.');
+  const lines = String(req.body.text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const records = lines.map((line) => {
+    const parts = line.split(/[\t,;]/).map((s) => s.trim());
+    return { name: product.name, sn: parts[0] || '', msisdn: parts[1] || '', sf: '' };
+  });
+  const { rows } = analyzeSerialRows(records);
+  const okRows = rows.filter((r) => r.status === 'ok');
+  if (req.body.preview) {
+    return res.json({ ok: true, preview: true, total: rows.length, ready: okRows.length, problems: rows.filter((r) => r.status !== 'ok').slice(0, 30) });
+  }
+  db.exec('BEGIN');
+  try {
+    applyPriceBook(product);
+    for (const r of okRows) {
+      db.prepare('INSERT INTO serials(product_id,sn,msisdn,sf_member_id) VALUES(?,?,?,?)').run(productId, r.sn, r.msisdn, sfMemberId);
+    }
+    if (okRows.length) {
+      db.prepare('UPDATE products SET stock = stock + ? WHERE id = ?').run(okRows.length, productId);
+      db.prepare('INSERT INTO stock_moves(product_id,type,qty,note,user_id) VALUES(?,?,?,?,?)')
+        .run(productId, 'masuk', okRows.length, 'Upload SN manual', req.user.id);
+    }
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  res.json({ ok: true, inserted: okRows.length, skipped: rows.length - okRows.length });
+});
+
+// ---------- Database Outlet ----------
+app.get('/api/outlets', requireRole('admin'), (req, res) => {
+  const sf = clean(req.query.sf);
+  const q = clean(req.query.q);
+  const rows = db.prepare(
+    `SELECT o.*, m.name member_name FROM outlets o LEFT JOIN sf_members m ON m.id = o.sf_member_id
+     WHERE (? = '' OR o.sf_name = ? OR m.name = ?)
+       AND (? = '' OR o.name LIKE '%' || ? || '%' OR o.external_id LIKE '%' || ? || '%')
+     ORDER BY o.name LIMIT 500`
+  ).all(sf, sf, sf, q, q, q);
+  const total = db.prepare('SELECT COUNT(*) c FROM outlets').get().c;
+  const sfNames = db.prepare("SELECT DISTINCT sf_name FROM outlets WHERE sf_name <> '' ORDER BY sf_name").all().map((r) => r.sf_name);
+  res.json({ ok: true, outlets: rows, total, sfNames });
+});
+app.post('/api/outlets', requireRole('admin'), (req, res) => {
+  const b = req.body;
+  const id = b.id ? Number(b.id) : null;
+  const name = clean(b.name), sfName = clean(b.sfName);
+  if (!name) return err(res, 400, 'Nama outlet wajib diisi.');
+  const { member } = matchSfMember(sfName);
+  const fields = [clean(b.externalId), name, clean(b.regency), member ? member.id : null, sfName, clean(b.address), b.active === false ? 0 : 1];
+  if (id) {
+    db.prepare('UPDATE outlets SET external_id=?,name=?,regency=?,sf_member_id=?,sf_name=?,address=?,active=? WHERE id=?').run(...fields, id);
+    return res.json({ ok: true, id });
+  }
+  const info = db.prepare('INSERT INTO outlets(external_id,name,regency,sf_member_id,sf_name,address,active) VALUES(?,?,?,?,?,?,?)').run(...fields);
+  res.json({ ok: true, id: Number(info.lastInsertRowid) });
+});
+app.delete('/api/outlets/:id', requireRole('admin'), (req, res) => {
+  db.prepare('DELETE FROM outlets WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+app.post('/api/upload/outlets', requireRole('admin'), (req, res) => {
+  let records;
+  try {
+    records = mapColumns(readRows(req.body), {
+      externalId: ['id', 'id outlet', 'kode outlet'],
+      name: ['nama outlet', 'outlet', 'nama'],
+      regency: ['kabupaten', 'regency'],
+      sf: ['nama sf', 'sf'],
+    }).records;
+  } catch (e) { return err(res, 400, e.message); }
+  const valid = records.filter((r) => r.name);
+  if (req.body.preview) {
+    return res.json({ ok: true, preview: true, total: records.length, valid: valid.length, sample: valid.slice(0, 10) });
+  }
+  let inserted = 0, updated = 0, existing = 0;
+  const createdMembers = [];
+  db.exec('BEGIN');
+  try {
+    // Anggota SF otomatis dari Nama SF di file.
+    const memberByName = new Map();
+    for (const r of valid) {
+      const sfName = clean(r.sf);
+      if (!sfName || memberByName.has(sfName)) continue;
+      const { member, ambiguous } = matchSfMember(sfName);
+      if (member) memberByName.set(sfName, member.id);
+      else if (!ambiguous) {
+        const info = db.prepare('INSERT INTO sf_members(name,regency) VALUES(?,?)').run(sfName, clean(r.regency));
+        memberByName.set(sfName, Number(info.lastInsertRowid));
+        createdMembers.push(sfName);
+      } else memberByName.set(sfName, null);
+    }
+    for (const r of valid) {
+      const sfName = clean(r.sf);
+      const memberId = sfName ? (memberByName.get(sfName) ?? null) : null;
+      // Cocokkan baris yang sama persis (ID+nama+kabupaten+SF) agar upload ulang tidak dobel.
+      // Nama sama tetapi beda ID/pemilik/SF tetap outlet terpisah — tidak ada baris dilewati.
+      const same = db.prepare(
+        'SELECT * FROM outlets WHERE external_id = ? AND name = ? AND regency = ? AND sf_name = ? ORDER BY id'
+      ).all(clean(r.externalId), clean(r.name), clean(r.regency), sfName);
+      const unlinked = same.find((o) => !o.sf_member_id && memberId);
+      if (unlinked) {
+        db.prepare('UPDATE outlets SET sf_member_id = ? WHERE id = ?').run(memberId, unlinked.id);
+        updated++;
+      } else if (same.length) {
+        existing++;
+      } else {
+        db.prepare('INSERT INTO outlets(external_id,name,regency,sf_member_id,sf_name) VALUES(?,?,?,?,?)')
+          .run(clean(r.externalId), clean(r.name), clean(r.regency), memberId, sfName);
+        inserted++;
+      }
+    }
+    // Ikat outlet lama yang Nama SF-nya kini sudah punya anggota.
+    for (const [sfName, memberId] of memberByName.entries()) {
+      if (memberId) db.prepare('UPDATE outlets SET sf_member_id = ? WHERE sf_name = ? AND sf_member_id IS NULL').run(memberId, sfName);
+    }
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  res.json({ ok: true, inserted, updated, existing, createdMembers, total: records.length });
+});
+
+// ---------- Jualan SF ----------
+function resolveSfForUser(req, res) {
+  // SF login: dirinya sendiri. Admin: boleh memilih SF (?sfMemberId= / body.sfMemberId).
+  if (req.user.role === 'sf') {
+    if (!req.user.sf_member_id) { err(res, 400, 'Akun SF ini belum dikaitkan ke anggota SF. Hubungi admin.'); return null; }
+    return req.user.sf_member_id;
+  }
+  const id = Number(req.query.sfMemberId || req.body.sfMemberId || 0);
+  if (!id) { err(res, 400, 'Pilih SF terlebih dahulu.'); return null; }
+  return id;
+}
+app.get('/api/sf/context', requireRole('admin', 'sf'), (req, res) => {
+  const sfMembers = req.user.role === 'admin'
+    ? db.prepare('SELECT * FROM sf_members WHERE active = 1 ORDER BY name').all() : [];
+  res.json({ ok: true, sfMembers, mySfMemberId: req.user.sf_member_id });
+});
+app.get('/api/sf/outlets', requireRole('admin', 'sf'), (req, res) => {
+  const sfId = resolveSfForUser(req, res); if (!sfId) return;
+  const q = clean(req.query.q);
+  const rows = db.prepare(
+    `SELECT * FROM outlets WHERE sf_member_id = ? AND active = 1
+     AND (? = '' OR name LIKE '%' || ? || '%' OR external_id LIKE '%' || ? || '%')
+     ORDER BY name LIMIT 300`
+  ).all(sfId, q, q, q);
+  res.json({ ok: true, outlets: rows });
+});
+app.get('/api/sf/products', requireRole('admin', 'sf'), (req, res) => {
+  const sfId = resolveSfForUser(req, res); if (!sfId) return;
+  const products = db.prepare(
+    `SELECT p.id, p.name, p.category, p.brand, p.price,
+       (SELECT COUNT(*) FROM serials s WHERE s.product_id = p.id AND s.sf_member_id = ? AND s.status = 'available') available
+     FROM products p WHERE p.active = 1 ORDER BY p.category, p.name`
+  ).all(sfId);
+  res.json({ ok: true, products });
+});
+app.get('/api/sf/serials', requireRole('admin', 'sf'), (req, res) => {
+  const sfId = resolveSfForUser(req, res); if (!sfId) return;
+  const rows = db.prepare(
+    "SELECT id,sn,msisdn FROM serials WHERE product_id = ? AND sf_member_id = ? AND status = 'available' ORDER BY id LIMIT 500"
+  ).all(Number(req.query.productId), sfId);
+  res.json({ ok: true, serials: rows });
+});
+function saleRowsWithSerials(where, params) {
+  const sales = db.prepare(
+    `SELECT s.*, m.name sf_name FROM sales s LEFT JOIN sf_members m ON m.id = s.sf_member_id
+     WHERE ${where} ORDER BY s.id DESC`
+  ).all(...params);
+  const serialStmt = db.prepare('SELECT sn, msisdn FROM serials WHERE sale_id = ? ORDER BY id');
+  for (const s of sales) s.serials = serialStmt.all(s.id);
+  return sales;
+}
+app.get('/api/sf/sales', requireRole('admin', 'sf'), (req, res) => {
+  const sfId = resolveSfForUser(req, res); if (!sfId) return;
+  const sales = saleRowsWithSerials('s.sf_member_id = ?', [sfId]).slice(0, 200);
+  const today = todayWita();
+  const agg = db.prepare(
+    `SELECT COALESCE(SUM(qty),0) qty, COALESCE(SUM(total),0) total,
+       COALESCE(SUM(CASE WHEN payment_method='Tunai' THEN total ELSE 0 END),0) tunai,
+       COALESCE(SUM(CASE WHEN payment_method='Transfer' THEN total ELSE 0 END),0) transfer
+     FROM sales WHERE sf_member_id = ? AND sale_date = ?`
+  ).get(sfId, today);
+  res.json({ ok: true, sales, today, todayAgg: agg });
+});
+function validatePayment(method) {
+  const m = clean(method) || 'Tunai';
+  if (!['Tunai', 'Transfer'].includes(m)) throw new Error('Metode pembayaran harus Tunai atau Transfer.');
+  return m;
+}
+// Catat penjualan multi-produk di satu outlet. items: [{productId, qty, serialIds?}]
+function recordSfSale(user, sfId, outletId, items, paymentMethod, note) {
+  const outlet = db.prepare('SELECT * FROM outlets WHERE id = ?').get(outletId);
+  if (!outlet) throw new Error('Outlet tidak ditemukan.');
+  if (outlet.sf_member_id !== sfId) throw new Error('Outlet ini bukan milik SF tersebut.');
+  if (!Array.isArray(items) || !items.length) throw new Error('Tambahkan minimal satu produk.');
+  const group = crypto.randomUUID();
+  const today = todayWita();
+  const saleIds = [];
+  for (const item of items) {
+    const product = db.prepare('SELECT * FROM products WHERE id = ? AND active = 1').get(Number(item.productId));
+    if (!product) throw new Error('Produk tidak ditemukan.');
+    let serials;
+    if (Array.isArray(item.serialIds) && item.serialIds.length) {
+      serials = item.serialIds.map((id) => db.prepare('SELECT * FROM serials WHERE id = ?').get(Number(id)));
+      for (const s of serials) {
+        if (!s || s.product_id !== product.id || s.sf_member_id !== sfId || s.status !== 'available') {
+          throw new Error(`SN ${s ? s.sn : ''} tidak tersedia untuk SF ini.`);
+        }
+      }
+    } else {
+      const qty = toInt(item.qty);
+      if (qty < 1) throw new Error(`Jumlah ${product.name} minimal 1.`);
+      serials = db.prepare(
+        "SELECT * FROM serials WHERE product_id = ? AND sf_member_id = ? AND status = 'available' ORDER BY id LIMIT ?"
+      ).all(product.id, sfId, qty);
+      if (serials.length < qty) throw new Error(`SN ${product.name} milik SF ini hanya tersedia ${serials.length}.`);
+    }
+    const qty = serials.length;
+    const info = db.prepare(
+      `INSERT INTO sales(visit_group,sf_member_id,outlet_id,outlet_name,regency,product_id,product_name,category,
+         qty,unit_price,total,payment_method,note,sold_by,sale_date)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+    ).run(group, sfId, outlet.id, outlet.name, outlet.regency, product.id, product.name, product.category,
+      qty, product.price, qty * product.price, paymentMethod, note, user.id, today);
+    const saleId = Number(info.lastInsertRowid);
+    for (const s of serials) db.prepare("UPDATE serials SET status = 'sold', sale_id = ? WHERE id = ?").run(saleId, s.id);
+    db.prepare('UPDATE products SET stock = MAX(stock - ?, 0) WHERE id = ?').run(qty, product.id);
+    saleIds.push(saleId);
+  }
+  return { group, saleIds };
+}
+app.post('/api/sf/sales', requireRole('admin', 'sf'), (req, res) => {
+  const sfId = resolveSfForUser(req, res); if (!sfId) return;
+  try {
+    const method = validatePayment(req.body.paymentMethod);
+    db.exec('BEGIN');
+    const result = recordSfSale(req.user, sfId, Number(req.body.outletId), req.body.items, method, clean(req.body.note));
+    db.exec('COMMIT');
+    res.json({ ok: true, ...result });
+  } catch (e) { try { db.exec('ROLLBACK'); } catch (_) {} return err(res, 400, e.message); }
+});
+function loadVisit(group) {
+  return db.prepare('SELECT * FROM sales WHERE visit_group = ? ORDER BY id').all(group);
+}
+function assertCanEditVisit(req, visit) {
+  if (!visit.length) throw new Error('Penjualan tidak ditemukan.');
+  if (req.user.role === 'sf') {
+    if (visit[0].sf_member_id !== req.user.sf_member_id) throw new Error('Ini bukan penjualan Anda.');
+    if (visit[0].sale_date !== todayWita()) throw new Error('Penjualan hari sebelumnya sudah terkunci. Hubungi admin untuk koreksi.');
+  }
+}
+function releaseVisit(visit) {
+  for (const s of visit) {
+    const serials = db.prepare('SELECT id FROM serials WHERE sale_id = ?').all(s.id);
+    for (const ser of serials) db.prepare("UPDATE serials SET status = 'available', sale_id = NULL WHERE id = ?").run(ser.id);
+    db.prepare('UPDATE products SET stock = stock + ? WHERE id = ?').run(serials.length, s.product_id);
+    db.prepare('DELETE FROM sales WHERE id = ?').run(s.id);
+  }
+}
+app.put('/api/sf/sales/:group', requireRole('admin', 'sf'), (req, res) => {
+  try {
+    const visit = loadVisit(req.params.group);
+    assertCanEditVisit(req, visit);
+    const sfId = visit[0].sf_member_id;
+    const method = validatePayment(req.body.paymentMethod);
+    db.exec('BEGIN');
+    releaseVisit(visit);
+    const result = recordSfSale(req.user, sfId, Number(req.body.outletId), req.body.items, method, clean(req.body.note));
+    // Pertahankan tanggal asal bila admin mengoreksi penjualan lama.
+    if (visit[0].sale_date !== todayWita()) {
+      db.prepare('UPDATE sales SET sale_date = ? WHERE visit_group = ?').run(visit[0].sale_date, result.group);
+    }
+    db.exec('COMMIT');
+    res.json({ ok: true, ...result });
+  } catch (e) { try { db.exec('ROLLBACK'); } catch (_) {} return err(res, 400, e.message); }
+});
+app.delete('/api/sf/sales/:group', requireRole('admin', 'sf'), (req, res) => {
+  try {
+    const visit = loadVisit(req.params.group);
+    assertCanEditVisit(req, visit);
+    db.exec('BEGIN');
+    releaseVisit(visit);
+    db.exec('COMMIT');
+    res.json({ ok: true });
+  } catch (e) { try { db.exec('ROLLBACK'); } catch (_) {} return err(res, 400, e.message); }
+});
+
+// ---------- Menu Kasir: riwayat transaksi SF per kabupaten ----------
+app.get('/api/kasir/history', requireRole('admin', 'kasir'), (req, res) => {
+  // Server memaksa kabupaten tugas kasir; admin boleh memilih.
+  const regency = req.user.role === 'kasir' ? req.user.regency : clean(req.query.regency);
+  if (req.user.role === 'kasir' && !regency) return err(res, 400, 'Kabupaten tugas kasir belum diatur admin.');
+  const period = clean(req.query.period) || 'today';
+  const method = clean(req.query.method);
+  const q = clean(req.query.q);
+  const today = todayWita();
+  let dateCond = '1=1', dateParams = [];
+  if (period === 'today') { dateCond = 's.sale_date = ?'; dateParams = [today]; }
+  else if (period === 'month') { dateCond = 'substr(s.sale_date,1,7) = substr(?,1,7)'; dateParams = [today]; }
+  else if (period === 'date' && clean(req.query.date)) { dateCond = 's.sale_date = ?'; dateParams = [clean(req.query.date)]; }
+  const where = `(? = '' OR lower(s.regency) = lower(?)) AND ${dateCond}
+    AND (? = '' OR s.payment_method = ?)
+    AND (? = '' OR s.outlet_name LIKE '%' || ? || '%' OR s.product_name LIKE '%' || ? || '%'
+         OR EXISTS (SELECT 1 FROM sf_members m WHERE m.id = s.sf_member_id AND m.name LIKE '%' || ? || '%'))`;
+  const params = [regency, regency, ...dateParams, method, method, q, q, q, q];
+  const sales = saleRowsWithSerials(where, params);
+  const visits = new Set(sales.map((s) => s.visit_group));
+  const summary = {
+    transactions: visits.size,
+    qty: sales.reduce((a, s) => a + s.qty, 0),
+    total: sales.reduce((a, s) => a + s.total, 0),
+    tunai: sales.filter((s) => s.payment_method === 'Tunai').reduce((a, s) => a + s.total, 0),
+    transfer: sales.filter((s) => s.payment_method === 'Transfer').reduce((a, s) => a + s.total, 0),
+  };
+  const perSfMap = {};
+  for (const s of sales) {
+    const key = s.sf_name || '(tanpa SF)';
+    perSfMap[key] = perSfMap[key] || { sfName: key, qty: 0, total: 0, transactions: new Set() };
+    perSfMap[key].qty += s.qty; perSfMap[key].total += s.total; perSfMap[key].transactions.add(s.visit_group);
+  }
+  const perSf = Object.values(perSfMap).map((r) => ({ ...r, transactions: r.transactions.size }))
+    .sort((a, b) => b.total - a.total);
+  const regencies = db.prepare("SELECT DISTINCT regency FROM outlets WHERE regency <> '' ORDER BY regency").all().map((r) => r.regency);
+  res.json({ ok: true, regency, regencies, summary, perSf, sales: sales.slice(0, 300) });
+});
+
+// ---------- Tim SF: rekap + CSV ----------
+app.get('/api/recap', requireRole('admin'), (req, res) => {
+  const month = clean(req.query.month) || todayWita().slice(0, 7);
+  const base = 'substr(s.sale_date,1,7) = ?';
+  const perSf = db.prepare(
+    `SELECT m.name label, SUM(s.qty) qty, SUM(s.total) total FROM sales s
+     LEFT JOIN sf_members m ON m.id = s.sf_member_id WHERE ${base} GROUP BY m.name ORDER BY qty DESC`
+  ).all(month);
+  const perRegency = db.prepare(
+    `SELECT s.regency label, SUM(s.qty) qty, SUM(s.total) total FROM sales s WHERE ${base} GROUP BY s.regency ORDER BY qty DESC`
+  ).all(month);
+  const perType = db.prepare(
+    `SELECT s.category label, SUM(s.qty) qty, SUM(s.total) total FROM sales s WHERE ${base} GROUP BY s.category ORDER BY qty DESC`
+  ).all(month);
+  const perOutlet = db.prepare(
+    `SELECT s.outlet_name label, SUM(s.qty) qty, SUM(s.total) total FROM sales s WHERE ${base} GROUP BY s.outlet_name ORDER BY qty DESC LIMIT 100`
+  ).all(month);
+  const perMethod = db.prepare(
+    `SELECT s.payment_method label, SUM(s.qty) qty, SUM(s.total) total FROM sales s WHERE ${base} GROUP BY s.payment_method ORDER BY qty DESC`
+  ).all(month);
+  const daily = db.prepare(
+    `SELECT s.sale_date label, SUM(s.qty) qty, SUM(s.total) total FROM sales s WHERE ${base} GROUP BY s.sale_date ORDER BY s.sale_date`
+  ).all(month);
+  res.json({ ok: true, month, perSf, perRegency, perType, perOutlet, perMethod, daily });
+});
+app.get('/api/recap.csv', requireRole('admin'), (req, res) => {
+  const month = clean(req.query.month) || todayWita().slice(0, 7);
+  const sales = saleRowsWithSerials('substr(s.sale_date,1,7) = ?', [month]).reverse();
+  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const lines = ['Tanggal,Nama SF,Outlet,Kabupaten,Produk,Tipe,Qty,Harga Satuan,Total,Metode Pembayaran,SN,MSISDN,Catatan'];
+  for (const s of sales) {
+    lines.push([s.sale_date, s.sf_name || '', s.outlet_name, s.regency, s.product_name, s.category, s.qty,
+      s.unit_price, s.total, s.payment_method,
+      s.serials.map((x) => x.sn).join(' '), s.serials.map((x) => x.msisdn).filter(Boolean).join(' '), s.note].map(esc).join(','));
+  }
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="rekap-penjualan-${month}.csv"`);
+  res.send('﻿' + lines.join('\r\n'));
+});
+
+app.get('*', (req, res) => {
+  if (req.path.startsWith('/api/')) return err(res, 404, 'Tidak ditemukan.');
+  res.sendFile(path.join(ROOT, 'public', 'index.html'));
+});
+app.listen(PORT, () => console.log(`Aplikasi berjalan di http://localhost:${PORT}`));

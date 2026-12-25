@@ -1,0 +1,181 @@
+# Aplikasi Penjualan Perdana & Voucher Telkomsel — Paket Deploy VPS
+
+Aplikasi web mandiri untuk penjualan perdana & voucher Telkomsel:
+
+- **Admin** membuka semua menu: Beranda, Kasir, Tim SF, Jualan SF, Katalog, Stok, Pengguna.
+- **Kasir** hanya menu Kasir: riwayat transaksi SF di kabupaten tugasnya (jumlah transaksi, qty, uang Tunai/Transfer).
+- **SF** hanya menu Jualan SF: input penjualan per outlet (multi-produk, pilih SN, Tunai/Transfer), edit/hapus di hari yang sama.
+- **Pelanggan** tanpa login hanya melihat katalog dan order via WhatsApp.
+- Database outlet (upload Excel), upload SN per nama SF, dan Database Harga (harga jual & modal otomatis mengikuti nama produk).
+
+Teknologi: Node.js 22+, Express, SQLite bawaan Node (`node:sqlite`). Tanpa build step, tanpa database server terpisah.
+
+---
+
+## 1. Syarat
+
+- VPS Linux **Ubuntu 22.04/24.04** (RAM 1 GB sudah cukup), akses `sudo`/root via SSH.
+- **Domain atau subdomain** (mis. `toko.domainanda.com`) yang record DNS **A**-nya diarahkan ke IP VPS.
+  Tunggu DNS menyebar (cek: `ping toko.domainanda.com` harus menunjuk IP VPS).
+
+## 2. Install Node.js 22
+
+```bash
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt-get install -y nodejs nginx unzip
+node -v   # harus v22 atau lebih baru
+```
+
+## 3. Upload & ekstrak paket
+
+Upload `paket-deploy-vps-perdana.zip` ke VPS (mis. pakai `scp` dari komputer Anda):
+
+```bash
+scp paket-deploy-vps-perdana.zip user@IP-VPS:~/
+```
+
+Lalu di VPS:
+
+```bash
+sudo mkdir -p /var/www/aplikasi-perdana
+sudo unzip ~/paket-deploy-vps-perdana.zip -d /var/www/
+sudo mv /var/www/paket-deploy-vps-perdana/* /var/www/aplikasi-perdana/ 2>/dev/null || true
+cd /var/www/aplikasi-perdana
+ls   # harus ada: server.js, package.json, public/, deploy/, README.md
+```
+
+> Kalau hasil unzip sudah langsung bernama folder tujuan, sesuaikan saja — yang penting `server.js` ada di `/var/www/aplikasi-perdana/`.
+
+## 4. Install dependensi & konfigurasi
+
+```bash
+cd /var/www/aplikasi-perdana
+sudo npm install --omit=dev
+cp .env.example .env
+nano .env
+```
+
+Isi `.env`:
+
+```ini
+PORT=3000
+SESSION_SECRET=<hasil perintah: openssl rand -hex 32>
+```
+
+`SESSION_SECRET` wajib diganti dengan teks acak panjang dan jangan dibagikan.
+
+## 5. Jalankan sebagai service (systemd)
+
+```bash
+sudo chown -R www-data:www-data /var/www/aplikasi-perdana
+sudo cp deploy/aplikasi-perdana.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now aplikasi-perdana
+sudo systemctl status aplikasi-perdana
+curl http://127.0.0.1:3000/api/bootstrap
+```
+
+`curl` harus membalas JSON berisi `"needsSetup":true` (belum ada user). Database SQLite dibuat otomatis di `data/aplikasi.db`.
+
+Melihat log: `sudo journalctl -u aplikasi-perdana -f`
+
+## 6. Nginx reverse proxy
+
+```bash
+sudo cp deploy/nginx.conf.example /etc/nginx/sites-available/aplikasi-perdana
+sudo nano /etc/nginx/sites-available/aplikasi-perdana   # ganti domain.example.com dengan domain Anda
+sudo ln -s /etc/nginx/sites-available/aplikasi-perdana /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+Buka `http://domain-anda` — aplikasi harus tampil.
+
+## 7. HTTPS gratis (Let's Encrypt)
+
+```bash
+sudo apt-get install -y certbot python3-certbot-nginx
+sudo certbot --nginx -d domain-anda
+```
+
+Ikuti petunjuknya (pilih redirect HTTP → HTTPS). Sertifikat diperpanjang otomatis oleh Certbot.
+
+## 8. Langkah pertama di aplikasi
+
+1. Buka domain Anda, **buat akun admin pertama** (password minimal 8 karakter).
+2. Menu **Beranda**: isi nama toko & nomor WhatsApp katalog (format `628…`).
+3. Menu **Tim SF → Database Outlet**: upload file outlet Excel
+   (kolom `ID | Nama Outlet | Kabupaten | Nama SF`). Nama SF yang belum terdaftar
+   otomatis dibuatkan anggota SF.
+4. Menu **Stok → Database Harga**: isi harga jual & modal per nama produk
+   (manual atau upload file `Nama Produk | Harga Jual | Harga Modal`).
+5. Menu **Stok → Upload SN dari file**: upload SN
+   (kolom `Nama Produk | SN | MSISDN | Nama SF`; MSISDN kosong untuk voucher,
+   Nama SF kosong = stok kasir).
+   **Penting:** format kolom SN & MSISDN di Excel sebagai **Text** sebelum mengetik/menempel,
+   supaya tidak berubah jadi notasi ilmiah seperti `8,9621E+18`.
+6. Menu **Pengguna**: buat akun kasir per kabupaten dan akun SF
+   (dikaitkan ke anggota SF). Bagikan domain aplikasi ke tim;
+   mereka masuk lewat tombol **Masuk sebagai tim**.
+
+## 9. Backup database
+
+Database hanya satu file: `data/aplikasi.db`. Backup harian otomatis dengan cron:
+
+```bash
+sudo mkdir -p /var/backups/aplikasi-perdana
+sudo crontab -e
+```
+
+Tambahkan baris (backup tiap jam 02.00, simpan 14 hari terakhir):
+
+```cron
+0 2 * * * cp /var/www/aplikasi-perdana/data/aplikasi.db /var/backups/aplikasi-perdana/aplikasi-$(date +\%F).db && find /var/backups/aplikasi-perdana -name '*.db' -mtime +14 -delete
+```
+
+Sesekali unduh backup ke komputer Anda juga, jangan hanya di VPS yang sama.
+
+**Restore:** hentikan service, timpa file database, jalankan lagi:
+
+```bash
+sudo systemctl stop aplikasi-perdana
+sudo cp /var/backups/aplikasi-perdana/aplikasi-YYYY-MM-DD.db /var/www/aplikasi-perdana/data/aplikasi.db
+sudo chown www-data:www-data /var/www/aplikasi-perdana/data/aplikasi.db
+sudo systemctl start aplikasi-perdana
+```
+
+## 10. Cara update aplikasi
+
+1. Backup database dulu (langkah 9).
+2. Upload zip versi baru, ekstrak menimpa file lama **tanpa menghapus folder `data/` dan file `.env`**:
+
+```bash
+cd /var/www/aplikasi-perdana
+sudo unzip -o ~/paket-deploy-vps-perdana.zip -x "data/*" ".env"
+sudo npm install --omit=dev
+sudo chown -R www-data:www-data /var/www/aplikasi-perdana
+sudo systemctl restart aplikasi-perdana
+```
+
+## 11. Migrasi data dari aplikasi Muse
+
+Data di aplikasi Muse tidak berpindah otomatis, tetapi file yang sama bisa diupload ulang di sini:
+
+1. **Outlet**: upload ulang file outlet yang sama (mis. `PJP_Desember.xlsx`) di menu Tim SF.
+   Anggota SF terbentuk otomatis dari kolom Nama SF.
+2. **Harga**: isi Database Harga (manual/upload) sesuai harga yang dipakai sekarang.
+3. **SN**: upload ulang file SN yang sama di menu Stok. SN yang sudah terjual di aplikasi lama
+   sebaiknya tidak diupload lagi agar tidak terjual dobel — upload hanya SN yang masih tersedia.
+4. **User**: buat ulang akun admin/kasir/SF di menu Pengguna (password tidak bisa dipindah).
+5. Riwayat penjualan lama tidak ikut pindah; rekap CSV dari aplikasi lama simpan sebagai arsip.
+
+Setelah semua beres dan tim sudah memakai domain VPS, aplikasi lama bisa ditinggalkan.
+
+## 12. Masalah umum
+
+- **502 Bad Gateway**: aplikasi belum jalan. Cek `sudo systemctl status aplikasi-perdana` dan lognya.
+- **Port bentrok**: ganti `PORT` di `.env`, sesuaikan `proxy_pass` di Nginx, restart keduanya.
+- **Upload SN ditolak "tidak terbaca"**: SN berubah jadi notasi ilmiah di Excel —
+  format kolom SN/MSISDN sebagai Text, atau pakai contoh format dari menu Stok.
+- **Lupa password admin**: tidak ada reset lewat email. Buat password baru langsung di database
+  hanya bila Anda paham risikonya, atau restore dari backup sebelum password diganti.
+  Jaga password admin baik-baik dan buat akun admin cadangan.

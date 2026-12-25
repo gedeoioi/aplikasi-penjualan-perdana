@@ -1,0 +1,1031 @@
+'use strict';
+/* Aplikasi Penjualan Perdana & Voucher Telkomsel — frontend vanilla JS. */
+const $app = document.getElementById('app');
+const $tabbar = document.getElementById('tabbar');
+const $toast = document.getElementById('toast');
+let state = { user: null, shopName: '', whatsapp: '', needsSetup: false, tab: 'katalog' };
+let token = localStorage.getItem('token') || '';
+
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const rp = (n) => 'Rp' + Number(n || 0).toLocaleString('id-ID');
+const num = (n) => Number(n || 0).toLocaleString('id-ID');
+function toast(msg, isError) {
+  $toast.textContent = msg;
+  $toast.className = isError ? 'error' : '';
+  $toast.hidden = false;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { $toast.hidden = true; }, 4200);
+}
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    method: opts.method || 'GET',
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.ok === false) throw new Error(data.error || 'Terjadi kesalahan.');
+  return data;
+}
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(',')[1]);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+async function uploadFile(path, file, preview, extra = {}) {
+  const dataBase64 = await fileToBase64(file);
+  return api(path, { method: 'POST', body: { filename: file.name, dataBase64, preview, ...extra } });
+}
+function downloadText(filename, text, type = 'text/csv') {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['﻿' + text], { type: type + ';charset=utf-8' }));
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+function modal(html) {
+  closeModal();
+  const back = document.createElement('div');
+  back.className = 'modal-back';
+  back.id = 'modal-back';
+  back.innerHTML = `<div class="modal">${html}</div>`;
+  back.addEventListener('click', (e) => { if (e.target === back) closeModal(); });
+  document.body.appendChild(back);
+  return back.querySelector('.modal');
+}
+function closeModal() { document.getElementById('modal-back')?.remove(); }
+
+const TABS = {
+  admin: [
+    ['beranda', '🏠', 'Beranda'], ['kasir', '🧾', 'Kasir'], ['timsf', '👥', 'Tim SF'],
+    ['jualan', '🛒', 'Jualan SF'], ['katalog', '🏷️', 'Katalog'], ['stok', '📦', 'Stok'], ['pengguna', '🔐', 'Pengguna'],
+  ],
+  kasir: [['kasir', '🧾', 'Kasir']],
+  sf: [['jualan', '🛒', 'Jualan SF']],
+};
+function renderTabbar() {
+  if (!state.user) { $tabbar.hidden = true; return; }
+  const tabs = TABS[state.user.role] || [];
+  $tabbar.innerHTML = tabs.map(([key, ico, label]) =>
+    `<button data-tab="${key}" class="${state.tab === key ? 'active' : ''}"><span class="ico">${ico}</span>${label}</button>`).join('');
+  $tabbar.hidden = false;
+  $tabbar.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => go(b.dataset.tab)));
+}
+function headerHtml(sub) {
+  const u = state.user;
+  return `<header class="top">
+    <div style="flex:1"><h1>${esc(state.shopName || 'Aplikasi Perdana & Voucher')}</h1>
+    <div class="sub">${esc(sub || '')}${u ? ` · ${esc(u.name || u.username)} (${esc(u.role)}${u.regency ? ' · ' + esc(u.regency) : ''})` : ''}</div></div>
+    ${u ? '<button class="ghost small shrink" id="btn-logout">Keluar</button>' : '<button class="primary small shrink" id="btn-login">Masuk sebagai tim</button>'}
+  </header>`;
+}
+function bindHeader() {
+  document.getElementById('btn-logout')?.addEventListener('click', async () => {
+    await api('/api/logout', { method: 'POST' }).catch(() => {});
+    token = ''; localStorage.removeItem('token'); state.user = null;
+    go('katalog');
+  });
+  document.getElementById('btn-login')?.addEventListener('click', () => go('login'));
+}
+async function go(tab) {
+  state.tab = tab;
+  renderTabbar();
+  window.scrollTo(0, 0);
+  try {
+    if (tab === 'login') return viewLogin();
+    if (tab === 'setup') return viewSetup();
+    if (tab === 'katalog') return await viewKatalog();
+    if (!state.user) return go('login');
+    if (tab === 'beranda') return await viewBeranda();
+    if (tab === 'kasir') return await viewKasir();
+    if (tab === 'timsf') return await viewTimSf();
+    if (tab === 'jualan') return await viewJualan();
+    if (tab === 'stok') return await viewStok();
+    if (tab === 'pengguna') return await viewPengguna();
+  } catch (e) {
+    $app.innerHTML = headerHtml('') + `<div class="card"><p class="warn">${esc(e.message)}</p>
+      <button class="primary" onclick="location.reload()">Muat ulang</button></div>`;
+    bindHeader();
+  }
+}
+async function boot() {
+  const data = await api('/api/bootstrap');
+  state.needsSetup = data.needsSetup;
+  state.user = data.user;
+  state.shopName = data.shopName;
+  state.whatsapp = data.whatsapp;
+  if (data.needsSetup) return go('setup');
+  if (state.user) {
+    const first = (TABS[state.user.role] || [['katalog']])[0][0];
+    return go(first);
+  }
+  return go('katalog');
+}
+
+// ---------- Setup admin pertama & login ----------
+function viewSetup() {
+  $tabbar.hidden = true;
+  $app.innerHTML = `<header class="top"><div><h1>Selamat datang</h1>
+    <div class="sub">Buat akun admin pertama untuk mulai memakai aplikasi.</div></div></header>
+    <div class="card">
+      <label>Nama</label><input id="f-name" autocomplete="name" placeholder="Nama admin">
+      <label>Username</label><input id="f-username" autocomplete="username" placeholder="admin">
+      <label>Password (minimal 8 karakter)</label><input id="f-password" type="password" autocomplete="new-password">
+      <button class="primary block" id="btn-setup">Buat akun admin</button>
+    </div>`;
+  document.getElementById('btn-setup').addEventListener('click', async () => {
+    try {
+      const data = await api('/api/setup-admin', { method: 'POST', body: {
+        name: document.getElementById('f-name').value,
+        username: document.getElementById('f-username').value,
+        password: document.getElementById('f-password').value,
+      } });
+      token = data.token; localStorage.setItem('token', token); state.user = data.user;
+      toast('Akun admin dibuat. Selamat bekerja!');
+      go('beranda');
+    } catch (e) { toast(e.message, true); }
+  });
+}
+function viewLogin() {
+  $tabbar.hidden = true;
+  $app.innerHTML = `<header class="top"><div><h1>Masuk sebagai tim</h1>
+    <div class="sub">${esc(state.shopName)}</div></div></header>
+    <div class="card">
+      <label>Username</label><input id="f-username" autocomplete="username">
+      <label>Password</label><input id="f-password" type="password" autocomplete="current-password">
+      <button class="primary block" id="btn-do-login">Masuk</button>
+      <p class="small muted" style="margin-top:14px">Pelanggan tidak perlu masuk — <a href="#" id="link-katalog" style="color:var(--red)">lihat katalog</a>.</p>
+    </div>`;
+  const submit = async () => {
+    try {
+      const data = await api('/api/login', { method: 'POST', body: {
+        username: document.getElementById('f-username').value,
+        password: document.getElementById('f-password').value,
+      } });
+      token = data.token; localStorage.setItem('token', token); state.user = data.user;
+      go((TABS[data.user.role] || [['katalog']])[0][0]);
+    } catch (e) { toast(e.message, true); }
+  };
+  document.getElementById('btn-do-login').addEventListener('click', submit);
+  document.getElementById('f-password').addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+  document.getElementById('link-katalog').addEventListener('click', (e) => { e.preventDefault(); go('katalog'); });
+}
+
+// ---------- Katalog publik ----------
+let cart = {};
+async function viewKatalog() {
+  const data = await api('/api/catalog');
+  state.shopName = data.shopName; state.whatsapp = data.whatsapp;
+  const cards = data.products.map((p) => `
+    <div class="card" style="margin:0">
+      <span class="badge ${p.category === 'perdana' ? 'red' : 'blue'}">${esc(p.brand || 'Telkomsel')} · ${esc(p.category === 'perdana' ? 'Perdana' : 'Voucher')}</span>
+      <h3 style="margin:8px 0 2px">${esc(p.name)}</h3>
+      <div class="price">${rp(p.price)}</div>
+      <div class="small ${p.stock > 0 ? 'muted' : 'warn'}">${p.stock > 0 ? 'Stok ' + num(p.stock) : 'Stok habis'}</div>
+      <div class="stepper" style="margin-top:10px">
+        <button data-dec="${p.id}">−</button>
+        <span class="qty" id="qty-${p.id}">${cart[p.id] || 0}</span>
+        <button data-inc="${p.id}">+</button>
+      </div>
+    </div>`).join('');
+  const totalQty = Object.values(cart).reduce((a, b) => a + b, 0);
+  const total = data.products.reduce((a, p) => a + (cart[p.id] || 0) * p.price, 0);
+  $app.innerHTML = headerHtml('Katalog perdana & voucher') + `
+    ${data.products.length ? `<div class="grid auto">${cards}</div>` : '<div class="card"><p class="muted">Belum ada produk di katalog.</p></div>'}
+    <div class="card" style="margin-top:14px">
+      <h3 style="margin-top:0">Pesanan</h3>
+      <p class="muted">${totalQty ? `${num(totalQty)} item · Total <b class="price">${rp(total)}</b>` : 'Pilih produk di atas, lalu order via WhatsApp.'}</p>
+      <button class="primary block" id="btn-order" ${totalQty ? '' : 'disabled'}>Order via WhatsApp</button>
+    </div>`;
+  bindHeader();
+  $app.querySelectorAll('[data-inc]').forEach((b) => b.addEventListener('click', () => { cart[b.dataset.inc] = (cart[b.dataset.inc] || 0) + 1; viewKatalog(); }));
+  $app.querySelectorAll('[data-dec]').forEach((b) => b.addEventListener('click', () => {
+    cart[b.dataset.dec] = Math.max((cart[b.dataset.dec] || 0) - 1, 0);
+    if (!cart[b.dataset.dec]) delete cart[b.dataset.dec];
+    viewKatalog();
+  }));
+  document.getElementById('btn-order')?.addEventListener('click', () => {
+    if (!data.whatsapp) return toast('Nomor WhatsApp toko belum diatur admin.', true);
+    const lines = data.products.filter((p) => cart[p.id]).map((p) => `- ${p.name} x${cart[p.id]} = ${rp(cart[p.id] * p.price)}`);
+    const msg = `Halo ${data.shopName}, saya mau order:\n${lines.join('\n')}\nTotal: ${rp(total)}`;
+    window.open(`https://wa.me/${data.whatsapp}?text=${encodeURIComponent(msg)}`, '_blank');
+  });
+}
+
+// ---------- Beranda (admin) ----------
+async function viewBeranda() {
+  const d = await api('/api/dashboard');
+  const max = Math.max(...d.days.map((x) => x.omzet), 1);
+  const chart = d.days.map((x) => `
+    <div class="bar ${x.date === d.today ? 'today' : ''}" title="${x.date}: ${rp(x.omzet)} · ${num(x.qty)} pcs">
+      <div class="fill" style="height:${Math.max(3, Math.round(x.omzet / max * 100))}%"></div>
+      <div class="cap">${x.date.slice(8)}/${x.date.slice(5, 7)}</div>
+    </div>`).join('');
+  $app.innerHTML = headerHtml('Beranda') + `
+    <div class="grid cols3">
+      <div class="card stat" style="margin:0"><div class="label">Omzet hari ini</div><div class="value red">${rp(d.omzet)}</div></div>
+      <div class="card stat" style="margin:0"><div class="label">Terjual hari ini</div><div class="value">${num(d.qty)} pcs</div></div>
+      <div class="card stat" style="margin:0"><div class="label">Catatan penjualan</div><div class="value">${num(d.trx)}</div></div>
+    </div>
+    <div class="card" style="margin-top:14px"><h3 style="margin-top:0">Omzet 14 hari terakhir</h3><div class="chart">${chart}</div></div>
+    <div class="card"><h3 style="margin-top:0">Bulan ini per tipe</h3>
+      ${d.perType.length ? `<div class="tablewrap"><table><tr><th>Tipe</th><th class="num">Qty</th><th class="num">Omzet</th></tr>
+        ${d.perType.map((r) => `<tr><td>${esc(r.category)}</td><td class="num">${num(r.qty)}</td><td class="num">${rp(r.omzet)}</td></tr>`).join('')}</table></div>`
+        : '<p class="muted">Belum ada penjualan bulan ini.</p>'}
+    </div>
+    ${d.lowStock.length ? `<div class="card"><h3 style="margin-top:0">⚠️ Stok menipis</h3>
+      ${d.lowStock.map((p) => `<div class="list-item"><div class="grow">${esc(p.name)}</div><span class="badge amber">Stok ${num(p.stock)}</span></div>`).join('')}</div>` : ''}
+    <div class="card"><h3 style="margin-top:0">Penjualan terakhir</h3>
+      ${d.recent.length ? d.recent.map((s) => `<div class="list-item"><div class="grow">
+        <b>${esc(s.product_name)}</b> × ${num(s.qty)} · ${rp(s.total)}<br>
+        <span class="small muted">${esc(s.sale_date)} · ${esc(s.sf_name || '-')} · ${esc(s.outlet_name)} · ${esc(s.payment_method)}</span>
+      </div></div>`).join('') : '<p class="muted">Belum ada penjualan.</p>'}
+    </div>
+    <div class="card"><h3 style="margin-top:0">Pengaturan toko</h3>
+      <label>Nama toko</label><input id="set-shop" value="${esc(state.shopName)}">
+      <label>Nomor WhatsApp order katalog (format 628…)</label><input id="set-wa" value="${esc(state.whatsapp)}" inputmode="numeric">
+      <button class="primary" id="btn-settings">Simpan pengaturan</button>
+      <hr style="border-color:var(--border);margin:18px 0">
+      <h3>Ganti password saya</h3>
+      <label>Password lama</label><input id="pw-old" type="password" autocomplete="current-password">
+      <label>Password baru (minimal 8 karakter)</label><input id="pw-new" type="password" autocomplete="new-password">
+      <button class="ghost" id="btn-password">Ganti password</button>
+    </div>`;
+  bindHeader();
+  document.getElementById('btn-settings').addEventListener('click', async () => {
+    try {
+      await api('/api/settings', { method: 'POST', body: {
+        shopName: document.getElementById('set-shop').value,
+        whatsapp: document.getElementById('set-wa').value,
+      } });
+      state.shopName = document.getElementById('set-shop').value;
+      state.whatsapp = document.getElementById('set-wa').value.replace(/[^\d]/g, '');
+      toast('Pengaturan tersimpan.');
+    } catch (e) { toast(e.message, true); }
+  });
+  document.getElementById('btn-password').addEventListener('click', async () => {
+    try {
+      const data = await api('/api/change-password', { method: 'POST', body: {
+        oldPassword: document.getElementById('pw-old').value,
+        newPassword: document.getElementById('pw-new').value,
+      } });
+      token = data.token; localStorage.setItem('token', token);
+      toast('Password diganti. Sesi lain sudah dikeluarkan.');
+    } catch (e) { toast(e.message, true); }
+  });
+}
+
+// ---------- Menu Kasir: riwayat transaksi SF per kabupaten ----------
+let kasirFilter = { period: 'today', method: '', q: '', date: '', regency: '' };
+async function viewKasir() {
+  const f = kasirFilter;
+  const params = new URLSearchParams(f);
+  const d = await api('/api/kasir/history?' + params.toString());
+  const isAdmin = state.user.role === 'admin';
+  $app.innerHTML = headerHtml('Kasir') + `
+    <h2>Riwayat transaksi SF${d.regency ? ' · ' + esc(d.regency) : ''}</h2>
+    <div class="card">
+      <div class="row">
+        ${isAdmin ? `<div><label>Kabupaten</label><select id="k-regency">
+          <option value="">Semua kabupaten</option>
+          ${d.regencies.map((r) => `<option ${r === f.regency ? 'selected' : ''}>${esc(r)}</option>`).join('')}
+        </select></div>` : ''}
+        <div><label>Periode</label><select id="k-period">
+          <option value="today" ${f.period === 'today' ? 'selected' : ''}>Hari ini</option>
+          <option value="month" ${f.period === 'month' ? 'selected' : ''}>Bulan ini</option>
+          <option value="date" ${f.period === 'date' ? 'selected' : ''}>Pilih tanggal</option>
+          <option value="all" ${f.period === 'all' ? 'selected' : ''}>Semua</option>
+        </select></div>
+        <div><label>Pembayaran</label><select id="k-method">
+          <option value="">Tunai + Transfer</option>
+          <option ${f.method === 'Tunai' ? 'selected' : ''}>Tunai</option>
+          <option ${f.method === 'Transfer' ? 'selected' : ''}>Transfer</option>
+        </select></div>
+      </div>
+      ${f.period === 'date' ? `<label>Tanggal</label><input type="date" id="k-date" value="${esc(f.date)}">` : ''}
+      <label>Cari nama SF / outlet / produk</label><input id="k-q" value="${esc(f.q)}" placeholder="Ketik lalu tekan Enter">
+    </div>
+    <div class="grid cols3">
+      <div class="card stat" style="margin:0"><div class="label">Transaksi</div><div class="value">${num(d.summary.transactions)}</div></div>
+      <div class="card stat" style="margin:0"><div class="label">Jumlah qty</div><div class="value">${num(d.summary.qty)} pcs</div></div>
+      <div class="card stat" style="margin:0"><div class="label">Jumlah uang</div><div class="value red">${rp(d.summary.total)}</div>
+        <div class="small muted">Tunai ${rp(d.summary.tunai)} · Transfer ${rp(d.summary.transfer)}</div></div>
+    </div>
+    <div class="card" style="margin-top:14px"><h3 style="margin-top:0">Rincian per SF</h3>
+      ${d.perSf.length ? `<div class="tablewrap"><table><tr><th>SF</th><th class="num">Transaksi</th><th class="num">Qty</th><th class="num">Uang</th></tr>
+        ${d.perSf.map((r) => `<tr><td>${esc(r.sfName)}</td><td class="num">${num(r.transactions)}</td><td class="num">${num(r.qty)}</td><td class="num">${rp(r.total)}</td></tr>`).join('')}</table></div>`
+        : '<p class="muted">Tidak ada transaksi pada filter ini.</p>'}
+    </div>
+    <div class="card"><h3 style="margin-top:0">Daftar transaksi</h3>
+      ${d.sales.length ? d.sales.map((s) => `<div class="list-item"><div class="grow">
+        <b>${esc(s.outlet_name)}</b> · ${esc(s.product_name)} × ${num(s.qty)} · <span class="price">${rp(s.total)}</span>
+        <span class="badge ${s.payment_method === 'Transfer' ? 'blue' : 'green'}">${esc(s.payment_method)}</span><br>
+        <span class="small muted">${esc(s.sale_date)} · SF ${esc(s.sf_name || '-')} · ${esc(s.regency)}</span><br>
+        <span class="small muted">${s.serials.map((x) => esc(x.sn) + (x.msisdn ? ' (' + esc(x.msisdn) + ')' : '')).join(', ')}</span>
+      </div></div>`).join('') : '<p class="muted">Tidak ada transaksi.</p>'}
+    </div>`;
+  bindHeader();
+  const apply = () => {
+    kasirFilter = {
+      regency: document.getElementById('k-regency')?.value || '',
+      period: document.getElementById('k-period').value,
+      method: document.getElementById('k-method').value,
+      date: document.getElementById('k-date')?.value || f.date,
+      q: document.getElementById('k-q').value,
+    };
+    viewKasir();
+  };
+  ['k-regency', 'k-period', 'k-method', 'k-date'].forEach((id) => document.getElementById(id)?.addEventListener('change', apply));
+  document.getElementById('k-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') apply(); });
+}
+
+// ---------- Jualan SF ----------
+let jualan = { sfId: null, outlets: [], products: [], outletId: null, items: {}, method: 'Tunai', note: '', editingGroup: null };
+async function viewJualan() {
+  const ctx = await api('/api/sf/context');
+  if (state.user.role === 'sf') jualan.sfId = ctx.mySfMemberId;
+  else if (!jualan.sfId && ctx.sfMembers.length) jualan.sfId = ctx.sfMembers[0].id;
+  $app.innerHTML = headerHtml('Jualan SF') + '<div id="jualan-body"><p class="loading">Memuat…</p></div>';
+  bindHeader();
+  if (state.user.role === 'admin') {
+    const body = document.getElementById('jualan-body');
+    body.innerHTML = `<div class="card"><label>Catat penjualan untuk SF</label>
+      <select id="j-sf">${ctx.sfMembers.map((m) => `<option value="${m.id}" ${m.id === jualan.sfId ? 'selected' : ''}>${esc(m.name)}${m.regency ? ' · ' + esc(m.regency) : ''}</option>`).join('')}</select></div>
+      <div id="jualan-main"></div>`;
+    document.getElementById('j-sf').addEventListener('change', (e) => {
+      jualan = { ...jualan, sfId: Number(e.target.value), outletId: null, items: {}, editingGroup: null };
+      renderJualanMain();
+    });
+  } else {
+    document.getElementById('jualan-body').innerHTML = '<div id="jualan-main"></div>';
+  }
+  await renderJualanMain();
+}
+async function renderJualanMain() {
+  const main = document.getElementById('jualan-main');
+  if (!jualan.sfId) { main.innerHTML = '<div class="card"><p class="warn">Belum ada anggota SF. Admin perlu menambahkannya dulu (atau upload database outlet).</p></div>'; return; }
+  const [outletsData, productsData, salesData] = await Promise.all([
+    api(`/api/sf/outlets?sfMemberId=${jualan.sfId}`),
+    api(`/api/sf/products?sfMemberId=${jualan.sfId}`),
+    api(`/api/sf/sales?sfMemberId=${jualan.sfId}`),
+  ]);
+  jualan.outlets = outletsData.outlets;
+  jualan.products = productsData.products;
+  const agg = salesData.todayAgg;
+  const productRows = jualan.products.map((p) => {
+    const item = jualan.items[p.id] || { qty: 0, serialIds: null };
+    return `<div class="list-item"><div class="grow">
+        <b>${esc(p.name)}</b> · <span class="price">${rp(p.price)}</span><br>
+        <span class="small muted">SN tersedia milik SF ini: ${num(p.available)}${item.serialIds ? ' · SN dipilih manual' : ''}</span>
+      </div>
+      <div class="stepper shrink">
+        <button data-jdec="${p.id}">−</button><span class="qty">${item.qty}</span><button data-jinc="${p.id}">+</button>
+      </div>
+      <button class="ghost small shrink" data-pick-sn="${p.id}">Pilih SN</button>
+    </div>`;
+  }).join('');
+  const totalQty = Object.values(jualan.items).reduce((a, i) => a + i.qty, 0);
+  const total = jualan.products.reduce((a, p) => a + ((jualan.items[p.id]?.qty || 0) * p.price), 0);
+  // Kelompokkan riwayat per kunjungan outlet.
+  const visits = {};
+  for (const s of salesData.sales) (visits[s.visit_group] = visits[s.visit_group] || []).push(s);
+  const history = Object.entries(visits).map(([group, rows]) => {
+    const first = rows[0];
+    const editable = state.user.role === 'admin' || first.sale_date === salesData.today;
+    return `<div class="list-item"><div class="grow">
+      <b>${esc(first.outlet_name)}</b> · ${rp(rows.reduce((a, r) => a + r.total, 0))}
+      <span class="badge ${first.payment_method === 'Transfer' ? 'blue' : 'green'}">${esc(first.payment_method)}</span><br>
+      <span class="small muted">${esc(first.sale_date)} · ${rows.map((r) => `${esc(r.product_name)} × ${num(r.qty)}`).join(', ')}</span><br>
+      <span class="small muted">${rows.flatMap((r) => r.serials.map((x) => esc(x.sn) + (x.msisdn ? ' (' + esc(x.msisdn) + ')' : ''))).join(', ')}</span>
+    </div>
+    ${editable ? `<button class="ghost small shrink" data-edit-visit="${group}">✏️ Ubah</button>
+                  <button class="danger small shrink" data-del-visit="${group}">🗑️</button>` : '<span class="badge shrink">Terkunci</span>'}
+    </div>`;
+  }).join('');
+  main.innerHTML = `
+    <div class="grid cols3">
+      <div class="card stat" style="margin:0"><div class="label">Hari ini</div><div class="value">${num(agg.qty)} pcs</div></div>
+      <div class="card stat" style="margin:0"><div class="label">Tunai hari ini</div><div class="value">${rp(agg.tunai)}</div></div>
+      <div class="card stat" style="margin:0"><div class="label">Transfer hari ini</div><div class="value">${rp(agg.transfer)}</div></div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <h3 style="margin-top:0">${jualan.editingGroup ? 'Ubah penjualan' : 'Input penjualan'}</h3>
+      <label>Outlet</label>
+      <input id="j-outlet-search" placeholder="Cari outlet…" value="">
+      <select id="j-outlet" size="1">
+        <option value="">— Pilih outlet —</option>
+        ${jualan.outlets.map((o) => `<option value="${o.id}" ${o.id === jualan.outletId ? 'selected' : ''}>${esc(o.name)}${o.regency ? ' · ' + esc(o.regency) : ''}${o.external_id ? ' · ID ' + esc(o.external_id) : ''}</option>`).join('')}
+      </select>
+      ${jualan.outlets.length ? '' : '<p class="small warn">Belum ada outlet untuk SF ini. Admin perlu upload database outlet.</p>'}
+      <h3>Produk</h3>
+      ${productRows || '<p class="muted">Belum ada produk.</p>'}
+      <label style="margin-top:12px">Metode pembayaran</label>
+      <div class="seg">
+        <button id="j-pay-tunai" class="${jualan.method === 'Tunai' ? 'active' : ''}">Tunai</button>
+        <button id="j-pay-transfer" class="${jualan.method === 'Transfer' ? 'active' : ''}">Transfer</button>
+      </div>
+      <label>Catatan (opsional)</label><input id="j-note" value="${esc(jualan.note)}">
+      <p>Total: <b>${num(totalQty)} pcs · <span class="price">${rp(total)}</span></b></p>
+      <div class="row">
+        <button class="primary" id="j-save">${jualan.editingGroup ? 'Simpan perubahan' : 'Catat penjualan'}</button>
+        ${jualan.editingGroup ? '<button class="ghost shrink" id="j-cancel-edit">Batal</button>' : ''}
+      </div>
+    </div>
+    <div class="card"><h3 style="margin-top:0">Riwayat penjualan</h3>
+      <p class="small muted">Penjualan hari ini masih bisa diubah/dihapus. Lewat hari ini terkunci, hubungi admin.</p>
+      ${history || '<p class="muted">Belum ada penjualan.</p>'}
+    </div>`;
+  const search = document.getElementById('j-outlet-search');
+  const select = document.getElementById('j-outlet');
+  search.addEventListener('input', () => {
+    const q = search.value.toLowerCase();
+    select.innerHTML = '<option value="">— Pilih outlet —</option>' + jualan.outlets
+      .filter((o) => o.name.toLowerCase().includes(q) || String(o.external_id).includes(q))
+      .map((o) => `<option value="${o.id}" ${o.id === jualan.outletId ? 'selected' : ''}>${esc(o.name)}${o.regency ? ' · ' + esc(o.regency) : ''}</option>`).join('');
+  });
+  select.addEventListener('change', () => { jualan.outletId = Number(select.value) || null; });
+  main.querySelectorAll('[data-jinc]').forEach((b) => b.addEventListener('click', () => {
+    const id = b.dataset.jinc;
+    const p = jualan.products.find((x) => x.id == id);
+    const item = jualan.items[id] || { qty: 0, serialIds: null };
+    if (item.qty >= p.available) return toast('SN tersedia tidak cukup.', true);
+    item.qty++; item.serialIds = null; jualan.items[id] = item;
+    renderJualanMain();
+  }));
+  main.querySelectorAll('[data-jdec]').forEach((b) => b.addEventListener('click', () => {
+    const id = b.dataset.jdec;
+    const item = jualan.items[id] || { qty: 0, serialIds: null };
+    item.qty = Math.max(item.qty - 1, 0); item.serialIds = null;
+    if (!item.qty) delete jualan.items[id]; else jualan.items[id] = item;
+    renderJualanMain();
+  }));
+  main.querySelectorAll('[data-pick-sn]').forEach((b) => b.addEventListener('click', () => pickSerials(Number(b.dataset.pickSn))));
+  document.getElementById('j-pay-tunai').addEventListener('click', () => { jualan.method = 'Tunai'; renderJualanMain(); });
+  document.getElementById('j-pay-transfer').addEventListener('click', () => { jualan.method = 'Transfer'; renderJualanMain(); });
+  document.getElementById('j-note').addEventListener('input', (e) => { jualan.note = e.target.value; });
+  document.getElementById('j-cancel-edit')?.addEventListener('click', () => {
+    jualan = { ...jualan, outletId: null, items: {}, note: '', editingGroup: null };
+    renderJualanMain();
+  });
+  document.getElementById('j-save').addEventListener('click', async () => {
+    const items = Object.entries(jualan.items).filter(([, i]) => i.qty > 0)
+      .map(([productId, i]) => ({ productId: Number(productId), qty: i.qty, serialIds: i.serialIds || undefined }));
+    if (!jualan.outletId) return toast('Pilih outlet dulu.', true);
+    if (!items.length) return toast('Tambahkan minimal satu produk.', true);
+    try {
+      const body = { sfMemberId: jualan.sfId, outletId: jualan.outletId, items, paymentMethod: jualan.method, note: jualan.note };
+      if (jualan.editingGroup) await api('/api/sf/sales/' + jualan.editingGroup, { method: 'PUT', body });
+      else await api('/api/sf/sales', { method: 'POST', body });
+      toast('Penjualan tercatat.');
+      jualan = { ...jualan, outletId: null, items: {}, note: '', editingGroup: null };
+      renderJualanMain();
+    } catch (e) { toast(e.message, true); }
+  });
+  main.querySelectorAll('[data-edit-visit]').forEach((b) => b.addEventListener('click', () => {
+    const rows = visits[b.dataset.editVisit];
+    jualan.editingGroup = b.dataset.editVisit;
+    jualan.outletId = rows[0].outlet_id;
+    jualan.method = rows[0].payment_method;
+    jualan.note = rows[0].note || '';
+    jualan.items = {};
+    for (const r of rows) jualan.items[r.product_id] = { qty: r.qty, serialIds: null };
+    renderJualanMain();
+    window.scrollTo(0, 0);
+    toast('Mode ubah: SN akan dipilih ulang dari yang tersedia (SN lama dilepas dulu saat disimpan).');
+  }));
+  main.querySelectorAll('[data-del-visit]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Hapus penjualan ini? SN-nya kembali tersedia.')) return;
+    try {
+      await api('/api/sf/sales/' + b.dataset.delVisit, { method: 'DELETE' });
+      toast('Penjualan dihapus.');
+      renderJualanMain();
+    } catch (e) { toast(e.message, true); }
+  }));
+}
+async function pickSerials(productId) {
+  const p = jualan.products.find((x) => x.id === productId);
+  const data = await api(`/api/sf/serials?sfMemberId=${jualan.sfId}&productId=${productId}`);
+  const chosen = new Set(jualan.items[productId]?.serialIds || []);
+  const box = modal(`<h3 style="margin-top:0">Pilih SN · ${esc(p.name)}</h3>
+    <p class="small muted">Kosongkan pilihan untuk memakai SN tertua otomatis sesuai jumlah.</p>
+    <div style="max-height:50vh;overflow:auto">
+    ${data.serials.map((s) => `<label class="list-item" style="cursor:pointer">
+      <input type="checkbox" value="${s.id}" ${chosen.has(s.id) ? 'checked' : ''} style="width:auto;margin:0">
+      <span class="grow">${esc(s.sn)}${s.msisdn ? ' · ' + esc(s.msisdn) : ''}</span></label>`).join('') || '<p class="muted">Tidak ada SN tersedia.</p>'}
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button class="primary" id="pick-ok">Pakai SN terpilih</button>
+      <button class="ghost shrink" id="pick-auto">Otomatis saja</button>
+    </div>`);
+  box.querySelector('#pick-ok').addEventListener('click', () => {
+    const ids = [...box.querySelectorAll('input:checked')].map((i) => Number(i.value));
+    if (ids.length) jualan.items[productId] = { qty: ids.length, serialIds: ids };
+    else delete jualan.items[productId];
+    closeModal(); renderJualanMain();
+  });
+  box.querySelector('#pick-auto').addEventListener('click', () => {
+    if (jualan.items[productId]) jualan.items[productId].serialIds = null;
+    closeModal(); renderJualanMain();
+  });
+}
+
+// ---------- Tim SF: rekap + database outlet ----------
+let timsf = { month: '', outletSf: '', outletQ: '' };
+async function viewTimSf() {
+  if (!timsf.month) timsf.month = new Date().toISOString().slice(0, 7);
+  const [recap, outletsData, usersData] = await Promise.all([
+    api('/api/recap?month=' + timsf.month),
+    api(`/api/outlets?sf=${encodeURIComponent(timsf.outletSf)}&q=${encodeURIComponent(timsf.outletQ)}`),
+    api('/api/users'),
+  ]);
+  const table = (title, rows) => `<div class="card"><h3 style="margin-top:0">${title}</h3>
+    ${rows.length ? `<div class="tablewrap"><table><tr><th>Nama</th><th class="num">Qty</th><th class="num">Omzet</th></tr>
+      ${rows.map((r) => `<tr><td>${esc(r.label || '-')}</td><td class="num">${num(r.qty)}</td><td class="num">${rp(r.total)}</td></tr>`).join('')}</table></div>`
+      : '<p class="muted">Belum ada data bulan ini.</p>'}</div>`;
+  $app.innerHTML = headerHtml('Tim SF') + `
+    <h2>Rekap penjualan</h2>
+    <div class="card"><div class="row">
+      <div><label>Bulan</label><input type="month" id="t-month" value="${timsf.month}"></div>
+      <button class="primary shrink" id="t-csv" style="align-self:flex-end;margin-bottom:12px">Unduh CSV</button>
+    </div></div>
+    ${table('Per SF', recap.perSf)}
+    ${table('Per kabupaten', recap.perRegency)}
+    ${table('Per tipe', recap.perType)}
+    ${table('Per metode pembayaran', recap.perMethod)}
+    ${table('Per outlet (100 teratas)', recap.perOutlet)}
+    ${table('Per hari', recap.daily)}
+    <h2>Database Outlet</h2>
+    <div class="card">
+      <p class="small muted">Total outlet tersimpan: <b>${num(outletsData.total)}</b>. Upload Excel/CSV kolom
+      <b>ID | Nama Outlet | Kabupaten | Nama SF</b>. Tidak ada baris yang dilewati — nama sama beda ID/pemilik tetap terpisah,
+      upload ulang file yang sama tidak membuat dobel. Nama SF yang belum terdaftar otomatis dibuatkan anggota SF.</p>
+      <div class="example tablewrap"><table>
+        <tr><th>ID</th><th>Nama Outlet</th><th>Kabupaten</th><th>Nama SF</th></tr>
+        <tr><td>3300014761</td><td>ADI YOGA CELL</td><td>BANGLI</td><td>HAMDAN ARIFIN</td></tr>
+      </table></div>
+      <label style="margin-top:12px">File outlet (.xlsx/.csv)</label>
+      <input type="file" id="t-outlet-file" accept=".xlsx,.xls,.csv">
+      <div id="t-outlet-preview"></div>
+      <div class="row">
+        <div><label>Filter Nama SF</label><select id="t-outlet-sf">
+          <option value="">Semua SF</option>
+          ${outletsData.sfNames.map((n) => `<option ${n === timsf.outletSf ? 'selected' : ''}>${esc(n)}</option>`).join('')}
+        </select></div>
+        <div><label>Cari outlet/ID</label><input id="t-outlet-q" value="${esc(timsf.outletQ)}" placeholder="Enter untuk cari"></div>
+      </div>
+      <button class="ghost" id="t-outlet-add">+ Tambah outlet manual</button>
+      <div style="margin-top:10px">
+      ${outletsData.outlets.map((o) => `<div class="list-item"><div class="grow">
+        <b>${esc(o.name)}</b><br><span class="small muted">ID ${esc(o.external_id || '-')} · ${esc(o.regency)} · SF ${esc(o.sf_name || '-')}</span>
+      </div>
+      <button class="ghost small shrink" data-outlet-edit="${o.id}">Ubah</button>
+      <button class="danger small shrink" data-outlet-del="${o.id}">Hapus</button></div>`).join('') || '<p class="muted">Belum ada outlet.</p>'}
+      </div>
+    </div>
+    <h2>Anggota SF</h2>
+    <div class="card">
+      <button class="ghost" id="t-sf-add">+ Tambah anggota SF</button>
+      <div style="margin-top:10px">
+      ${usersData.sfMembers.map((m) => `<div class="list-item"><div class="grow">
+        <b>${esc(m.name)}</b> <span class="small muted">${esc(m.regency)}</span>
+        ${m.active ? '' : '<span class="badge amber">Nonaktif</span>'}
+      </div>
+      <button class="ghost small shrink" data-sf-edit="${m.id}">Ubah</button>
+      <button class="danger small shrink" data-sf-del="${m.id}">Hapus</button></div>`).join('') || '<p class="muted">Belum ada anggota SF.</p>'}
+      </div>
+    </div>`;
+  bindHeader();
+  document.getElementById('t-month').addEventListener('change', (e) => { timsf.month = e.target.value; viewTimSf(); });
+  document.getElementById('t-csv').addEventListener('click', async () => {
+    const res = await fetch('/api/recap.csv?month=' + timsf.month, { headers: { Authorization: 'Bearer ' + token } });
+    const text = await res.text();
+    downloadText(`rekap-penjualan-${timsf.month}.csv`, text.replace(/^﻿/, ''));
+  });
+  document.getElementById('t-outlet-sf').addEventListener('change', (e) => { timsf.outletSf = e.target.value; viewTimSf(); });
+  document.getElementById('t-outlet-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') { timsf.outletQ = e.target.value; viewTimSf(); } });
+  document.getElementById('t-outlet-file').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      const prev = await uploadFile('/api/upload/outlets', file, true);
+      const box = document.getElementById('t-outlet-preview');
+      box.innerHTML = `<p>Terbaca <b>${num(prev.total)}</b> baris, <b>${num(prev.valid)}</b> siap disimpan.</p>
+        <button class="primary" id="t-outlet-save">Simpan outlet</button>`;
+      document.getElementById('t-outlet-save').addEventListener('click', async () => {
+        try {
+          const r = await uploadFile('/api/upload/outlets', file, false);
+          toast(`Outlet: ${num(r.inserted)} baru, ${num(r.updated)} terikat ke SF, ${num(r.existing)} sudah ada.` +
+            (r.createdMembers.length ? ` Anggota SF baru: ${r.createdMembers.join(', ')}.` : ''));
+          viewTimSf();
+        } catch (err) { toast(err.message, true); }
+      });
+    } catch (err) { toast(err.message, true); }
+  });
+  const outletForm = (o = {}) => {
+    const box = modal(`<h3 style="margin-top:0">${o.id ? 'Ubah' : 'Tambah'} outlet</h3>
+      <label>ID outlet</label><input id="o-ext" value="${esc(o.external_id || '')}">
+      <label>Nama Outlet</label><input id="o-name" value="${esc(o.name || '')}">
+      <label>Kabupaten</label><input id="o-reg" value="${esc(o.regency || '')}">
+      <label>Nama SF</label><input id="o-sf" value="${esc(o.sf_name || '')}">
+      <label>Alamat</label><input id="o-addr" value="${esc(o.address || '')}">
+      <div class="row"><button class="primary" id="o-save">Simpan</button>
+      <button class="ghost shrink" onclick="document.getElementById('modal-back').remove()">Batal</button></div>`);
+    box.querySelector('#o-save').addEventListener('click', async () => {
+      try {
+        await api('/api/outlets', { method: 'POST', body: {
+          id: o.id || null, externalId: box.querySelector('#o-ext').value, name: box.querySelector('#o-name').value,
+          regency: box.querySelector('#o-reg').value, sfName: box.querySelector('#o-sf').value, address: box.querySelector('#o-addr').value,
+        } });
+        closeModal(); toast('Outlet tersimpan.'); viewTimSf();
+      } catch (err) { toast(err.message, true); }
+    });
+  };
+  document.getElementById('t-outlet-add').addEventListener('click', () => outletForm());
+  $app.querySelectorAll('[data-outlet-edit]').forEach((b) => b.addEventListener('click', () =>
+    outletForm(outletsData.outlets.find((o) => o.id == b.dataset.outletEdit))));
+  $app.querySelectorAll('[data-outlet-del]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Hapus outlet ini?')) return;
+    await api('/api/outlets/' + b.dataset.outletDel, { method: 'DELETE' });
+    viewTimSf();
+  }));
+  const sfForm = (m = {}) => {
+    const box = modal(`<h3 style="margin-top:0">${m.id ? 'Ubah' : 'Tambah'} anggota SF</h3>
+      <label>Nama SF (persis seperti di file outlet/SN)</label><input id="m-name" value="${esc(m.name || '')}">
+      <label>Kabupaten tugas</label><input id="m-reg" value="${esc(m.regency || '')}">
+      <label><input type="checkbox" id="m-active" ${m.active === 0 ? '' : 'checked'} style="width:auto"> Aktif</label>
+      <div class="row" style="margin-top:10px"><button class="primary" id="m-save">Simpan</button>
+      <button class="ghost shrink" onclick="document.getElementById('modal-back').remove()">Batal</button></div>`);
+    box.querySelector('#m-save').addEventListener('click', async () => {
+      try {
+        await api('/api/sf-members', { method: 'POST', body: {
+          id: m.id || null, name: box.querySelector('#m-name').value,
+          regency: box.querySelector('#m-reg').value, active: box.querySelector('#m-active').checked,
+        } });
+        closeModal(); toast('Anggota SF tersimpan.'); viewTimSf();
+      } catch (err) { toast(err.message, true); }
+    });
+  };
+  document.getElementById('t-sf-add').addEventListener('click', () => sfForm());
+  $app.querySelectorAll('[data-sf-edit]').forEach((b) => b.addEventListener('click', () =>
+    sfForm(usersData.sfMembers.find((m) => m.id == b.dataset.sfEdit))));
+  $app.querySelectorAll('[data-sf-del]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Hapus anggota SF ini? Riwayat penjualannya tetap tersimpan.')) return;
+    await api('/api/sf-members/' + b.dataset.sfDel, { method: 'DELETE' });
+    viewTimSf();
+  }));
+}
+
+// ---------- Stok (admin): produk, database harga, SN ----------
+async function viewStok() {
+  const [data, usersData] = await Promise.all([api('/api/products'), api('/api/users')]);
+  const sfName = (id) => id ? (usersData.sfMembers.find((m) => m.id === id)?.name || 'SF #' + id) : 'stok kasir';
+  const availByProduct = {};
+  for (const c of data.serialCounts) {
+    (availByProduct[c.product_id] = availByProduct[c.product_id] || []).push(`${sfName(c.sf_member_id)}: ${num(c.c)}`);
+  }
+  $app.innerHTML = headerHtml('Stok') + `
+    <h2>Produk & stok</h2>
+    <div class="card">
+      <button class="ghost" id="s-product-add">+ Tambah produk</button>
+      <div style="margin-top:10px">
+      ${data.products.map((p) => `<div class="list-item"><div class="grow">
+        <span class="badge ${p.category === 'perdana' ? 'red' : 'blue'}">${esc(p.brand || 'Telkomsel')} · ${esc(p.category)}</span>
+        ${p.price > 0 ? '' : '<span class="badge amber">harga belum diatur</span>'}
+        ${p.in_catalog && p.price > 0 ? '' : '<span class="badge">tidak di katalog</span>'}<br>
+        <b>${esc(p.name)}</b> · Jual <span class="price">${rp(p.price)}</span> · Modal ${rp(p.cost)}<br>
+        <span class="small ${p.stock <= p.min_stock ? 'warn' : 'muted'}">Stok ${num(p.stock)}</span>
+        <span class="small muted">${(availByProduct[p.id] || []).join(' · ')}</span>
+      </div>
+      <button class="ghost small shrink" data-product-edit="${p.id}">Ubah</button>
+      <button class="ghost small shrink" data-stock-adjust="${p.id}">Mutasi</button>
+      <button class="danger small shrink" data-product-del="${p.id}">Hapus</button></div>`).join('') || '<p class="muted">Belum ada produk. Upload SN dari file akan membuat produk otomatis.</p>'}
+      </div>
+    </div>
+    <h2>Database Harga</h2>
+    <div class="card">
+      <p class="small muted">Harga jual & modal per nama produk. Setiap upload SN, harga produk otomatis mengikuti database ini sesuai nama produknya.</p>
+      <div class="row">
+        <button class="ghost shrink" id="s-price-add">+ Tambah harga</button>
+        <button class="ghost shrink" id="s-price-seed">Ambil dari produk</button>
+        <button class="ghost shrink" id="s-price-example">Unduh contoh format (.csv)</button>
+      </div>
+      <label style="margin-top:12px">Upload database harga (.xlsx/.csv) — kolom Nama Produk | Harga Jual | Harga Modal</label>
+      <input type="file" id="s-price-file" accept=".xlsx,.xls,.csv">
+      <div id="s-price-preview"></div>
+      <div style="margin-top:10px">
+      ${data.prices.map((r) => `<div class="list-item"><div class="grow">
+        <b>${esc(r.name)}</b><br><span class="small muted">Jual ${rp(r.price)} · Modal ${rp(r.cost)}</span>
+      </div>
+      <button class="ghost small shrink" data-price-edit="${r.id}">Ubah</button>
+      <button class="danger small shrink" data-price-del="${r.id}">Hapus</button></div>`).join('') || '<p class="muted">Database harga masih kosong.</p>'}
+      </div>
+    </div>
+    <h2>Upload SN dari file</h2>
+    <div class="card">
+      <p class="small muted">Format kolom <b>Nama Produk | SN | MSISDN | Nama SF</b>. MSISDN diisi untuk perdana, kosongkan untuk voucher.
+      Nama SF kosong = stok kasir. Nama produk mengikuti file; produk baru dibuat otomatis dan harganya dari Database Harga.
+      <b>Penting:</b> format kolom SN & MSISDN di Excel sebagai <b>Text</b> agar tidak berubah jadi notasi ilmiah (8,9621E+18).</p>
+      <div class="example tablewrap"><table>
+        <tr><th>Nama Produk</th><th>SN</th><th>MSISDN</th><th>Nama SF</th></tr>
+        <tr><td>Perdana Simpati 25GB</td><td>8962101234567890101</td><td>081234567801</td><td>${esc(usersData.sfMembers[0]?.name || 'NAMA SF')}</td></tr>
+        <tr><td>Voucher Data 5GB</td><td>1234567890123401</td><td></td><td>${esc(usersData.sfMembers[0]?.name || 'NAMA SF')}</td></tr>
+        <tr><td>Perdana BYU 10GB</td><td>8962101234567890201</td><td>085712345601</td><td></td></tr>
+      </table></div>
+      <button class="ghost" id="s-sn-example" style="margin:10px 0">Unduh contoh format (.csv)</button>
+      <label>File SN (.xlsx/.csv)</label>
+      <input type="file" id="s-sn-file" accept=".xlsx,.xls,.csv">
+      <div id="s-sn-preview"></div>
+      <details><summary>Cara manual: tempel SN untuk satu produk & satu SF</summary>
+        <label>Produk</label><select id="s-manual-product">
+          ${data.products.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}
+        </select>
+        <label>SN ini untuk SF</label><select id="s-manual-sf">
+          <option value="">Stok kasir (tanpa SF)</option>
+          ${usersData.sfMembers.map((m) => `<option value="${m.id}">${esc(m.name)}</option>`).join('')}
+        </select>
+        <label>Daftar SN (satu per baris; boleh SN,MSISDN)</label>
+        <textarea id="s-manual-text" rows="6" placeholder="8962101234567890101,081234567801"></textarea>
+        <button class="primary" id="s-manual-save">Simpan SN manual</button>
+      </details>
+    </div>
+    <h2>Daftar SN</h2>
+    <div class="card">
+      <label>Cari SN / MSISDN</label><input id="s-sn-q" placeholder="Enter untuk cari">
+      <div id="s-sn-list"><p class="muted">Memuat…</p></div>
+    </div>
+    <div class="card"><h3 style="margin-top:0">Riwayat mutasi stok</h3>
+      ${data.moves.map((m) => `<div class="list-item"><div class="grow">
+        <b>${esc(m.product_name)}</b> · ${esc(m.type)} ${m.qty > 0 ? '+' : ''}${num(m.qty)}<br>
+        <span class="small muted">${esc(m.created_at)} UTC · ${esc(m.note)}</span>
+      </div></div>`).join('') || '<p class="muted">Belum ada mutasi.</p>'}
+    </div>`;
+  bindHeader();
+  const loadSerials = async (q = '') => {
+    const d = await api('/api/serials?q=' + encodeURIComponent(q));
+    document.getElementById('s-sn-list').innerHTML = d.serials.map((s) => `<div class="list-item">
+      <input type="checkbox" class="sn-check" value="${s.id}" ${s.status === 'available' ? '' : 'disabled'} style="width:auto;margin:0">
+      <div class="grow"><b>${esc(s.sn)}</b>${s.msisdn ? ' · ' + esc(s.msisdn) : ''}<br>
+      <span class="small muted">${esc(s.product_name)} · ${esc(s.sf_name || 'stok kasir')}</span>
+      <span class="badge ${s.status === 'available' ? 'green' : s.status === 'sold' ? 'red' : 'amber'}">${s.status === 'available' ? 'tersedia' : s.status === 'sold' ? 'terjual' : 'keluar'}</span></div>
+      ${s.status === 'available' ? `<button class="danger small shrink" data-sn-del="${s.id}">Hapus</button>` : ''}
+    </div>`).join('') + `
+      <div class="row" style="margin-top:12px">
+        <div><label>Pindahkan SN terpilih ke</label><select id="s-sn-target">
+          <option value="">Stok kasir</option>
+          ${usersData.sfMembers.map((m) => `<option value="${m.id}">${esc(m.name)}</option>`).join('')}
+        </select></div>
+        <button class="ghost shrink" id="s-sn-move" style="align-self:flex-end;margin-bottom:12px">Pindahkan</button>
+      </div>`;
+    document.querySelectorAll('[data-sn-del]').forEach((b) => b.addEventListener('click', async () => {
+      if (!confirm('Hapus SN ini? Stok berkurang satu.')) return;
+      await api('/api/serials/' + b.dataset.snDel, { method: 'DELETE' });
+      viewStok();
+    }));
+    document.getElementById('s-sn-move').addEventListener('click', async () => {
+      const ids = [...document.querySelectorAll('.sn-check:checked')].map((i) => Number(i.value));
+      if (!ids.length) return toast('Pilih SN dulu.', true);
+      const r = await api('/api/serials/reassign', { method: 'POST', body: {
+        ids, sfMemberId: document.getElementById('s-sn-target').value || null,
+      } });
+      toast(`${num(r.moved)} SN dipindahkan.`);
+      viewStok();
+    });
+  };
+  loadSerials();
+  document.getElementById('s-sn-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadSerials(e.target.value); });
+
+  const productForm = (p = {}) => {
+    const box = modal(`<h3 style="margin-top:0">${p.id ? 'Ubah' : 'Tambah'} produk</h3>
+      <label>Nama produk</label><input id="p-name" value="${esc(p.name || '')}">
+      <div class="row">
+        <div><label>Kategori</label><select id="p-cat">
+          <option value="perdana" ${p.category === 'perdana' ? 'selected' : ''}>Perdana</option>
+          <option value="voucher" ${p.category === 'voucher' ? 'selected' : ''}>Voucher</option></select></div>
+        <div><label>Brand</label><input id="p-brand" value="${esc(p.brand || '')}" placeholder="Simpati / BYU / Telkomsel"></div>
+      </div>
+      <div class="row">
+        <div><label>Harga jual</label><input id="p-price" type="number" value="${p.price || 0}"></div>
+        <div><label>Harga modal</label><input id="p-cost" type="number" value="${p.cost || 0}"></div>
+      </div>
+      <div class="row">
+        ${p.id ? '' : '<div><label>Stok awal</label><input id="p-stock" type="number" value="0"></div>'}
+        <div><label>Stok minimum (peringatan)</label><input id="p-min" type="number" value="${p.min_stock ?? 5}"></div>
+      </div>
+      <label><input type="checkbox" id="p-catalog" ${p.in_catalog === 0 ? '' : 'checked'} style="width:auto"> Tampil di katalog</label>
+      <div class="row" style="margin-top:10px"><button class="primary" id="p-save">Simpan</button>
+      <button class="ghost shrink" onclick="document.getElementById('modal-back').remove()">Batal</button></div>`);
+    box.querySelector('#p-save').addEventListener('click', async () => {
+      try {
+        await api('/api/products', { method: 'POST', body: {
+          id: p.id || null, name: box.querySelector('#p-name').value, category: box.querySelector('#p-cat').value,
+          brand: box.querySelector('#p-brand').value, price: box.querySelector('#p-price').value,
+          cost: box.querySelector('#p-cost').value, stock: box.querySelector('#p-stock')?.value || 0,
+          minStock: box.querySelector('#p-min').value, inCatalog: box.querySelector('#p-catalog').checked,
+        } });
+        closeModal(); toast('Produk tersimpan.'); viewStok();
+      } catch (e) { toast(e.message, true); }
+    });
+  };
+  document.getElementById('s-product-add').addEventListener('click', () => productForm());
+  $app.querySelectorAll('[data-product-edit]').forEach((b) => b.addEventListener('click', () =>
+    productForm(data.products.find((p) => p.id == b.dataset.productEdit))));
+  $app.querySelectorAll('[data-product-del]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Hapus produk ini?')) return;
+    try { await api('/api/products/' + b.dataset.productDel, { method: 'DELETE' }); viewStok(); }
+    catch (e) { toast(e.message, true); }
+  }));
+  $app.querySelectorAll('[data-stock-adjust]').forEach((b) => b.addEventListener('click', () => {
+    const p = data.products.find((x) => x.id == b.dataset.stockAdjust);
+    const box = modal(`<h3 style="margin-top:0">Mutasi stok · ${esc(p.name)}</h3>
+      <p class="muted">Stok sekarang ${num(p.stock)}. Stok keluar menandai SN tersedia tertua sebagai keluar.</p>
+      <label>Jenis</label><select id="a-type">
+        <option value="masuk">Stok masuk</option><option value="keluar">Stok keluar</option><option value="opname">Opname (isi stok akhir)</option>
+      </select>
+      <label>Jumlah</label><input id="a-qty" type="number" value="0">
+      <label>Catatan</label><input id="a-note">
+      <div class="row"><button class="primary" id="a-save">Simpan mutasi</button>
+      <button class="ghost shrink" onclick="document.getElementById('modal-back').remove()">Batal</button></div>`);
+    box.querySelector('#a-save').addEventListener('click', async () => {
+      try {
+        await api('/api/stock/adjust', { method: 'POST', body: {
+          productId: p.id, type: box.querySelector('#a-type').value,
+          qty: box.querySelector('#a-qty').value, note: box.querySelector('#a-note').value,
+        } });
+        closeModal(); toast('Mutasi tersimpan.'); viewStok();
+      } catch (e) { toast(e.message, true); }
+    });
+  }));
+
+  const priceForm = (r = {}) => {
+    const box = modal(`<h3 style="margin-top:0">${r.id ? 'Ubah' : 'Tambah'} harga</h3>
+      <label>Nama produk (persis seperti di file SN)</label><input id="pr-name" value="${esc(r.name || '')}">
+      <div class="row">
+        <div><label>Harga jual</label><input id="pr-price" type="number" value="${r.price || 0}"></div>
+        <div><label>Harga modal</label><input id="pr-cost" type="number" value="${r.cost || 0}"></div>
+      </div>
+      <div class="row"><button class="primary" id="pr-save">Simpan</button>
+      <button class="ghost shrink" onclick="document.getElementById('modal-back').remove()">Batal</button></div>`);
+    box.querySelector('#pr-save').addEventListener('click', async () => {
+      try {
+        await api('/api/prices', { method: 'POST', body: {
+          id: r.id || null, name: box.querySelector('#pr-name').value,
+          price: box.querySelector('#pr-price').value, cost: box.querySelector('#pr-cost').value,
+        } });
+        closeModal(); toast('Harga tersimpan.'); viewStok();
+      } catch (e) { toast(e.message, true); }
+    });
+  };
+  document.getElementById('s-price-add').addEventListener('click', () => priceForm());
+  $app.querySelectorAll('[data-price-edit]').forEach((b) => b.addEventListener('click', () =>
+    priceForm(data.prices.find((r) => r.id == b.dataset.priceEdit))));
+  $app.querySelectorAll('[data-price-del]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Hapus baris harga ini?')) return;
+    await api('/api/prices/' + b.dataset.priceDel, { method: 'DELETE' });
+    viewStok();
+  }));
+  document.getElementById('s-price-seed').addEventListener('click', async () => {
+    const r = await api('/api/prices/seed', { method: 'POST' });
+    toast(`${num(r.added)} harga diambil dari produk.`);
+    viewStok();
+  });
+  document.getElementById('s-price-example').addEventListener('click', () =>
+    downloadText('contoh-format-database-harga.csv',
+      'Nama Produk,Harga Jual,Harga Modal\r\nPerdana Simpati 25GB,68000,60000\r\nPerdana BYU 10GB,44000,38000\r\nVoucher Data 5GB,10000,8000\r\n'));
+  document.getElementById('s-price-file').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      const prev = await uploadFile('/api/upload/prices', file, true);
+      const box = document.getElementById('s-price-preview');
+      box.innerHTML = `<p>Terbaca <b>${num(prev.total)}</b> baris, <b>${num(prev.valid)}</b> siap disimpan.</p>
+        <button class="primary" id="s-price-save">Simpan database harga</button>`;
+      document.getElementById('s-price-save').addEventListener('click', async () => {
+        try {
+          const r = await uploadFile('/api/upload/prices', file, false);
+          toast(`Database harga: ${num(r.inserted)} baru, ${num(r.updated)} diperbarui.`);
+          viewStok();
+        } catch (err) { toast(err.message, true); }
+      });
+    } catch (err) { toast(err.message, true); }
+  });
+
+  document.getElementById('s-sn-example').addEventListener('click', () => {
+    const sf = usersData.sfMembers[0]?.name || 'NAMA SF';
+    downloadText('contoh-format-upload-sn.csv',
+      'Nama Produk,SN,MSISDN,Nama SF\r\n' +
+      `Perdana Simpati 25GB,8962101234567890101,081234567801,${sf}\r\n` +
+      `Voucher Data 5GB,1234567890123401,,${sf}\r\n` +
+      'Perdana BYU 10GB,8962101234567890201,085712345601,\r\n');
+  });
+  document.getElementById('s-sn-file').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      const prev = await uploadFile('/api/upload/serials-file', file, true);
+      const box = document.getElementById('s-sn-preview');
+      box.innerHTML = `
+        <p>Terbaca <b>${num(prev.total)}</b> baris — <b class="ok-text">${num(prev.ready)} SN baru siap disimpan</b>,
+        ${num(prev.invalid)} tidak valid, ${num(prev.duplicate)} dobel.</p>
+        <p class="small muted">Per produk: ${Object.entries(prev.perProduct).map(([k, v]) => `${esc(k)}: ${num(v)}`).join(' · ') || '-'}</p>
+        <p class="small muted">Pembagian: ${Object.entries(prev.perSf).map(([k, v]) => `${esc(k)}: ${num(v)}`).join(' · ') || '-'}</p>
+        ${prev.unpriced.length ? `<p class="small warn">Belum ada di Database Harga (harga Rp0, tidak tampil di katalog): ${prev.unpriced.map(esc).join(', ')}</p>` : ''}
+        ${prev.warnings.map((w) => `<p class="small warn">${esc(w)}</p>`).join('')}
+        ${prev.problems.length ? `<details><summary>Baris bermasalah (${num(prev.problems.length)} ditampilkan)</summary>
+          ${prev.problems.map((r) => `<div class="small muted">${esc(r.name)} · ${esc(r.sn)} · ${esc(r.reason)}</div>`).join('')}</details>` : ''}
+        <button class="primary" id="s-sn-save" ${prev.ready ? '' : 'disabled'}>Simpan ${num(prev.ready)} SN</button>`;
+      document.getElementById('s-sn-save').addEventListener('click', async () => {
+        try {
+          const r = await uploadFile('/api/upload/serials-file', file, false);
+          toast(`${num(r.inserted)} SN tersimpan.` + (r.createdProducts.length ? ` Produk baru: ${r.createdProducts.join(', ')}.` : ''));
+          viewStok();
+        } catch (err) { toast(err.message, true); }
+      });
+    } catch (err) { toast(err.message, true); }
+  });
+  document.getElementById('s-manual-save').addEventListener('click', async () => {
+    try {
+      const r = await api('/api/upload/serials-manual', { method: 'POST', body: {
+        productId: document.getElementById('s-manual-product').value,
+        sfMemberId: document.getElementById('s-manual-sf').value || null,
+        text: document.getElementById('s-manual-text').value,
+      } });
+      toast(`${num(r.inserted)} SN tersimpan, ${num(r.skipped)} dilewati.`);
+      viewStok();
+    } catch (e) { toast(e.message, true); }
+  });
+}
+
+// ---------- Pengguna (admin) ----------
+async function viewPengguna() {
+  const data = await api('/api/users');
+  $app.innerHTML = headerHtml('Pengguna') + `
+    <h2>Akun tim</h2>
+    <div class="card">
+      <p class="small muted">Admin membuka semua menu · kasir hanya menu Kasir (wajib kabupaten tugas, satu kasir aktif per kabupaten) ·
+      SF hanya menu Jualan SF (dikaitkan ke anggota SF).</p>
+      <button class="ghost" id="u-add">+ Tambah user</button>
+      <div style="margin-top:10px">
+      ${data.users.map((u) => `<div class="list-item"><div class="grow">
+        <b>${esc(u.name || u.username)}</b> <span class="badge ${u.role === 'admin' ? 'red' : u.role === 'kasir' ? 'blue' : 'green'}">${esc(u.role)}</span>
+        ${u.active ? '' : '<span class="badge amber">Nonaktif</span>'}<br>
+        <span class="small muted">@${esc(u.username)}${u.sfName ? ' · SF ' + esc(u.sfName) : ''}${u.regency ? ' · Kabupaten ' + esc(u.regency) : ''}${u.role === 'kasir' && !u.regency ? ' · <span class="warn">kabupaten belum diatur</span>' : ''}</span>
+      </div>
+      <button class="ghost small shrink" data-user-edit="${u.id}">Ubah</button>
+      <button class="danger small shrink" data-user-del="${u.id}">Hapus</button></div>`).join('')}
+      </div>
+    </div>`;
+  bindHeader();
+  const userForm = (u = {}) => {
+    const box = modal(`<h3 style="margin-top:0">${u.id ? 'Ubah' : 'Tambah'} user</h3>
+      <label>Nama</label><input id="u-name" value="${esc(u.name || '')}">
+      <label>Username</label><input id="u-username" value="${esc(u.username || '')}" autocomplete="off">
+      <label>Password ${u.id ? '(kosongkan bila tidak diganti)' : '(minimal 8 karakter)'}</label>
+      <input id="u-password" type="password" autocomplete="new-password">
+      <label>Role</label><select id="u-role">
+        <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin — semua menu</option>
+        <option value="kasir" ${u.role === 'kasir' ? 'selected' : ''}>Kasir — hanya menu Kasir</option>
+        <option value="sf" ${u.role === 'sf' ? 'selected' : ''}>SF — hanya menu Jualan SF</option>
+      </select>
+      <div id="u-sf-wrap"><label>Anggota SF</label><select id="u-sf">
+        <option value="">— Pilih anggota SF —</option>
+        ${data.sfMembers.map((m) => `<option value="${m.id}" ${m.id === u.sfMemberId ? 'selected' : ''}>${esc(m.name)}${m.regency ? ' · ' + esc(m.regency) : ''}</option>`).join('')}
+      </select></div>
+      <div id="u-reg-wrap"><label>Kabupaten tugas kasir</label><input id="u-reg" value="${esc(u.regency || '')}" placeholder="Gianyar / Karangasem / Bangli / Klungkung"></div>
+      <label><input type="checkbox" id="u-active" ${u.active === false ? '' : 'checked'} style="width:auto"> Aktif</label>
+      <div class="row" style="margin-top:10px"><button class="primary" id="u-save">Simpan</button>
+      <button class="ghost shrink" onclick="document.getElementById('modal-back').remove()">Batal</button></div>`);
+    const sync = () => {
+      const role = box.querySelector('#u-role').value;
+      box.querySelector('#u-sf-wrap').style.display = role === 'sf' ? '' : 'none';
+      box.querySelector('#u-reg-wrap').style.display = role === 'kasir' ? '' : 'none';
+    };
+    box.querySelector('#u-role').addEventListener('change', sync);
+    sync();
+    box.querySelector('#u-save').addEventListener('click', async () => {
+      try {
+        await api('/api/users', { method: 'POST', body: {
+          id: u.id || null, name: box.querySelector('#u-name').value, username: box.querySelector('#u-username').value,
+          password: box.querySelector('#u-password').value, role: box.querySelector('#u-role').value,
+          sfMemberId: box.querySelector('#u-sf').value || null, regency: box.querySelector('#u-reg').value,
+          active: box.querySelector('#u-active').checked,
+        } });
+        closeModal(); toast('User tersimpan.'); viewPengguna();
+      } catch (e) { toast(e.message, true); }
+    });
+  };
+  document.getElementById('u-add').addEventListener('click', () => userForm());
+  $app.querySelectorAll('[data-user-edit]').forEach((b) => b.addEventListener('click', () =>
+    userForm(data.users.find((u) => u.id == b.dataset.userEdit))));
+  $app.querySelectorAll('[data-user-del]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Hapus user ini? Riwayat penjualan tetap tersimpan.')) return;
+    try { await api('/api/users/' + b.dataset.userDel, { method: 'DELETE' }); viewPengguna(); }
+    catch (e) { toast(e.message, true); }
+  }));
+}
+
+boot().catch((e) => {
+  $app.innerHTML = `<div class="card"><p class="warn">Gagal memuat aplikasi: ${esc(e.message)}</p>
+    <button class="primary" onclick="location.reload()">Muat ulang</button></div>`;
+});
