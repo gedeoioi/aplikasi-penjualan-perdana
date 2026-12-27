@@ -3,7 +3,7 @@
 const $app = document.getElementById('app');
 const $tabbar = document.getElementById('tabbar');
 const $toast = document.getElementById('toast');
-let state = { user: null, shopName: '', whatsapp: '', needsSetup: false, tab: 'katalog' };
+let state = { user: null, needsSetup: false, tab: 'login' };
 let token = localStorage.getItem('token') || '';
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -98,7 +98,7 @@ function closeModal() { document.getElementById('modal-back')?.remove(); }
 const TABS = {
   admin: [
     ['beranda', '🏠', 'Beranda'], ['kasir', '🧾', 'Kasir'], ['timsf', '👥', 'Tim SF'],
-    ['jualan', '🛒', 'Jualan SF'], ['katalog', '🏷️', 'Katalog'], ['stok', '📦', 'Stok'], ['pengguna', '🔐', 'Pengguna'],
+    ['jualan', '🛒', 'Jualan SF'], ['stok', '📦', 'Stok'], ['pengguna', '🔐', 'Pengguna'],
   ],
   gudang: [['stok', '📦', 'Stok'], ['outlet', '🏪', 'Outlet']],
   kasir: [['kasir', '🧾', 'Kasir']],
@@ -116,18 +116,17 @@ function renderTabbar() {
 function headerHtml(sub) {
   const u = state.user;
   return `<header class="top">
-    <div style="flex:1"><h1>${esc(state.shopName || 'Aplikasi Perdana & Voucher')}</h1>
+    <div style="flex:1"><h1>Aplikasi Perdana & Voucher</h1>
     <div class="sub">${esc(sub || '')}${u ? ` · ${esc(u.name || u.username)} (${esc(ROLE_LABEL[u.role] || u.role)}${u.regency ? ' · ' + esc(u.regency) : ''})` : ''}</div></div>
-    ${u ? '<button class="ghost small shrink" id="btn-logout">Keluar</button>' : '<button class="primary small shrink" id="btn-login">Masuk sebagai tim</button>'}
+    ${u ? '<button class="ghost small shrink" id="btn-logout">Keluar</button>' : ''}
   </header>`;
 }
 function bindHeader() {
   document.getElementById('btn-logout')?.addEventListener('click', async () => {
     await api('/api/logout', { method: 'POST' }).catch(() => {});
     token = ''; localStorage.removeItem('token'); state.user = null;
-    go('katalog');
+    go('login');
   });
-  document.getElementById('btn-login')?.addEventListener('click', () => go('login'));
 }
 async function go(tab) {
   state.tab = tab;
@@ -136,7 +135,6 @@ async function go(tab) {
   try {
     if (tab === 'login') return viewLogin();
     if (tab === 'setup') return viewSetup();
-    if (tab === 'katalog') return await viewKatalog();
     if (!state.user) return go('login');
     if (tab === 'beranda') return await viewBeranda();
     if (tab === 'kasir') return await viewKasir();
@@ -155,14 +153,13 @@ async function boot() {
   const data = await api('/api/bootstrap');
   state.needsSetup = data.needsSetup;
   state.user = data.user;
-  state.shopName = data.shopName;
-  state.whatsapp = data.whatsapp;
   if (data.needsSetup) return go('setup');
   if (state.user) {
-    const first = (TABS[state.user.role] || [['katalog']])[0][0];
+    const first = (TABS[state.user.role] || [['login']])[0][0];
     return go(first);
   }
-  return go('katalog');
+  // Belum login: hanya form login, tanpa menu apa pun.
+  return go('login');
 }
 
 // ---------- Setup admin pertama & login ----------
@@ -191,13 +188,12 @@ function viewSetup() {
 }
 function viewLogin() {
   $tabbar.hidden = true;
-  $app.innerHTML = `<header class="top"><div><h1>Masuk sebagai tim</h1>
-    <div class="sub">${esc(state.shopName)}</div></div></header>
+  $app.innerHTML = `<header class="top"><div><h1>Aplikasi Perdana & Voucher</h1>
+    <div class="sub">Masuk sebagai tim untuk membuka menu.</div></div></header>
     <div class="card">
       <label>Username</label><input id="f-username" autocomplete="username">
       <label>Password</label><input id="f-password" type="password" autocomplete="current-password">
       <button class="primary block" id="btn-do-login">Masuk</button>
-      <p class="small muted" style="margin-top:14px">Pelanggan tidak perlu masuk — <a href="#" id="link-katalog" style="color:var(--red)">lihat katalog</a>.</p>
     </div>`;
   const submit = async () => {
     try {
@@ -206,53 +202,11 @@ function viewLogin() {
         password: document.getElementById('f-password').value,
       } });
       token = data.token; localStorage.setItem('token', token); state.user = data.user;
-      go((TABS[data.user.role] || [['katalog']])[0][0]);
+      go((TABS[data.user.role] || [['login']])[0][0]);
     } catch (e) { toast(e.message, true); }
   };
   document.getElementById('btn-do-login').addEventListener('click', submit);
   document.getElementById('f-password').addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
-  document.getElementById('link-katalog').addEventListener('click', (e) => { e.preventDefault(); go('katalog'); });
-}
-
-// ---------- Katalog publik ----------
-let cart = {};
-async function viewKatalog() {
-  const data = await api('/api/catalog');
-  state.shopName = data.shopName; state.whatsapp = data.whatsapp;
-  const cards = data.products.map((p) => `
-    <div class="card" style="margin:0">
-      <span class="badge ${p.category === 'perdana' ? 'red' : 'blue'}">${esc(p.brand || 'Telkomsel')} · ${esc(p.category === 'perdana' ? 'Perdana' : 'Voucher')}</span>
-      <h3 style="margin:8px 0 2px">${esc(p.name)}</h3>
-      <div class="price">${rp(p.price)}</div>
-      <div class="small ${p.stock > 0 ? 'muted' : 'warn'}">${p.stock > 0 ? 'Stok ' + num(p.stock) : 'Stok habis'}</div>
-      <div class="stepper" style="margin-top:10px">
-        <button data-dec="${p.id}">−</button>
-        <span class="qty" id="qty-${p.id}">${cart[p.id] || 0}</span>
-        <button data-inc="${p.id}">+</button>
-      </div>
-    </div>`).join('');
-  const totalQty = Object.values(cart).reduce((a, b) => a + b, 0);
-  const total = data.products.reduce((a, p) => a + (cart[p.id] || 0) * p.price, 0);
-  $app.innerHTML = headerHtml('Katalog perdana & voucher') + `
-    ${data.products.length ? `<div class="grid auto">${cards}</div>` : '<div class="card"><p class="muted">Belum ada produk di katalog.</p></div>'}
-    <div class="card" style="margin-top:14px">
-      <h3 style="margin-top:0">Pesanan</h3>
-      <p class="muted">${totalQty ? `${num(totalQty)} item · Total <b class="price">${rp(total)}</b>` : 'Pilih produk di atas, lalu order via WhatsApp.'}</p>
-      <button class="primary block" id="btn-order" ${totalQty ? '' : 'disabled'}>Order via WhatsApp</button>
-    </div>`;
-  bindHeader();
-  $app.querySelectorAll('[data-inc]').forEach((b) => b.addEventListener('click', () => { cart[b.dataset.inc] = (cart[b.dataset.inc] || 0) + 1; viewKatalog(); }));
-  $app.querySelectorAll('[data-dec]').forEach((b) => b.addEventListener('click', () => {
-    cart[b.dataset.dec] = Math.max((cart[b.dataset.dec] || 0) - 1, 0);
-    if (!cart[b.dataset.dec]) delete cart[b.dataset.dec];
-    viewKatalog();
-  }));
-  document.getElementById('btn-order')?.addEventListener('click', () => {
-    if (!data.whatsapp) return toast('Nomor WhatsApp toko belum diatur admin.', true);
-    const lines = data.products.filter((p) => cart[p.id]).map((p) => `- ${p.name} x${cart[p.id]} = ${rp(cart[p.id] * p.price)}`);
-    const msg = `Halo ${data.shopName}, saya mau order:\n${lines.join('\n')}\nTotal: ${rp(total)}`;
-    window.open(`https://wa.me/${data.whatsapp}?text=${encodeURIComponent(msg)}`, '_blank');
-  });
 }
 
 // ---------- Beranda (admin) ----------
@@ -284,28 +238,12 @@ async function viewBeranda() {
         <span class="small muted">${esc(s.sale_date)} · ${esc(s.sf_name || '-')} · ${esc(s.outlet_name)} · ${esc(s.payment_method)}</span>
       </div></div>`).join('') : '<p class="muted">Belum ada penjualan.</p>'}
     </div>
-    <div class="card"><h3 style="margin-top:0">Pengaturan toko</h3>
-      <label>Nama toko</label><input id="set-shop" value="${esc(state.shopName)}">
-      <label>Nomor WhatsApp order katalog (format 628…)</label><input id="set-wa" value="${esc(state.whatsapp)}" inputmode="numeric">
-      <button class="primary" id="btn-settings">Simpan pengaturan</button>
-      <hr style="border-color:var(--border);margin:18px 0">
-      <h3>Ganti password saya</h3>
+    <div class="card"><h3 style="margin-top:0">Ganti password saya</h3>
       <label>Password lama</label><input id="pw-old" type="password" autocomplete="current-password">
       <label>Password baru (minimal 8 karakter)</label><input id="pw-new" type="password" autocomplete="new-password">
       <button class="ghost" id="btn-password">Ganti password</button>
     </div>`;
   bindHeader();
-  document.getElementById('btn-settings').addEventListener('click', async () => {
-    try {
-      await api('/api/settings', { method: 'POST', body: {
-        shopName: document.getElementById('set-shop').value,
-        whatsapp: document.getElementById('set-wa').value,
-      } });
-      state.shopName = document.getElementById('set-shop').value;
-      state.whatsapp = document.getElementById('set-wa').value.replace(/[^\d]/g, '');
-      toast('Pengaturan tersimpan.');
-    } catch (e) { toast(e.message, true); }
-  });
   document.getElementById('btn-password').addEventListener('click', async () => {
     try {
       const data = await api('/api/change-password', { method: 'POST', body: {
@@ -820,7 +758,7 @@ async function viewStok() {
         <b>${esc(p.name)}</b>
         <span class="badge ${p.category === 'perdana' ? 'red' : 'blue'}">${esc(p.brand || 'Telkomsel')} · ${esc(p.category)}</span>
         ${p.price > 0 ? '' : '<span class="badge amber">harga belum diatur</span>'}
-        ${p.in_catalog && p.price > 0 ? '' : '<span class="badge">tidak di katalog</span>'}<br>
+<br>
         <span class="small muted">Jual <span class="price">${rp(p.price)}</span> · Modal ${rp(p.cost)} ·
         <span class="${p.stock <= p.min_stock ? 'warn' : ''}">Stok ${num(p.stock)} pcs</span> ·
         SN tersedia ${num(availCount[p.id] || 0)}${(availByProduct[p.id] || []).length ? ' (' + esc(availByProduct[p.id].join(' · ')) + ')' : ''}</span>
@@ -1145,7 +1083,6 @@ async function viewStok() {
         ${p.id || !isAdmin ? '' : '<div><label>Stok awal</label><input id="p-stock" type="number" value="0"></div>'}
         <div><label>Stok minimum (peringatan)</label><input id="p-min" type="number" value="${p.min_stock ?? 5}"></div>
       </div>
-      <label><input type="checkbox" id="p-catalog" ${p.in_catalog === 0 ? '' : 'checked'} style="width:auto"> Tampil di katalog</label>
       <div class="row" style="margin-top:10px"><button class="primary" id="p-save">Simpan</button>
       <button class="ghost shrink" onclick="document.getElementById('modal-back').remove()">Batal</button></div>`);
     box.querySelector('#p-save').addEventListener('click', async () => {
@@ -1154,7 +1091,7 @@ async function viewStok() {
           id: p.id || null, name: box.querySelector('#p-name').value, category: box.querySelector('#p-cat').value,
           brand: box.querySelector('#p-brand').value, price: box.querySelector('#p-price').value,
           cost: box.querySelector('#p-cost').value, stock: box.querySelector('#p-stock')?.value || 0,
-          minStock: box.querySelector('#p-min').value, inCatalog: box.querySelector('#p-catalog').checked,
+          minStock: box.querySelector('#p-min').value,
         } });
         closeModal(); toast('Produk tersimpan.'); viewStok();
       } catch (e) { toast(e.message, true); }
@@ -1262,7 +1199,7 @@ async function viewStok() {
         ${num(prev.invalid)} tidak valid, ${num(prev.duplicate)} dobel.</p>
         <p class="small muted">Per produk: ${Object.entries(prev.perProduct).map(([k, v]) => `${esc(k)}: ${num(v)}`).join(' · ') || '-'}</p>
         <p class="small muted">Pembagian: ${Object.entries(prev.perSf).map(([k, v]) => `${esc(k)}: ${num(v)}`).join(' · ') || '-'}</p>
-        ${prev.unpriced.length ? `<p class="small warn">Belum ada di Database Harga (harga Rp0, tidak tampil di katalog): ${prev.unpriced.map(esc).join(', ')}</p>` : ''}
+        ${prev.unpriced.length ? `<p class="small warn">Belum ada di Database Harga (harga Rp0): ${prev.unpriced.map(esc).join(', ')}</p>` : ''}
         ${prev.warnings.map((w) => `<p class="small warn">${esc(w)}</p>`).join('')}
         ${prev.problems.length ? `<details><summary>Baris bermasalah (${num(prev.problems.length)} ditampilkan)</summary>
           ${prev.problems.map((r) => `<div class="small muted">${esc(r.name)} · ${esc(r.sn)} · ${esc(r.reason)}</div>`).join('')}</details>` : ''}

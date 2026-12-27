@@ -2,12 +2,12 @@
 
 Aplikasi web mandiri untuk penjualan perdana & voucher Telkomsel:
 
-- **Admin** membuka semua menu: Beranda, Kasir, Tim SF, Jualan SF, Katalog, Stok, Pengguna.
-- **Admin Gudang per kabupaten** (seperti kasir: wajib kabupaten tugas, satu gudang aktif per kabupaten) hanya menu Stok & Outlet kabupatennya: upload SN untuk SF kabupatennya (cara baru: pilih produk → pilih SF → upload SN+MSISDN, atau file lengkap), Database Harga jual & modal serta master produk (tambah/ubah/hapus; berlaku bersama semua kabupaten), dan data outlet kabupatennya. Mutasi stok manual hanya admin utama. Tanpa Beranda omzet, Kasir, Jualan SF, rekap Tim SF, Pengguna, dan pengaturan toko — batasannya ditegakkan di server. Akun gudang lama tanpa kabupaten diblokir sampai diatur admin.
+- **Login wajib**: saat website pertama dibuka hanya form login yang tampil (termasuk buat akun admin pertama); menu baru muncul setelah login sesuai role. Tanpa login server tidak mengirim data produk/stok/penjualan, dan tidak ada katalog publik.
+- **Admin** membuka semua menu: Beranda, Kasir, Tim SF, Jualan SF, Stok, Pengguna.
+- **Admin Gudang per kabupaten** (seperti kasir: wajib kabupaten tugas, satu gudang aktif per kabupaten) hanya menu Stok & Outlet kabupatennya: upload SN untuk SF kabupatennya (cara baru: pilih produk → pilih SF → upload SN+MSISDN, atau file lengkap), Database Harga jual & modal serta master produk (tambah/ubah/hapus; berlaku bersama semua kabupaten), dan data outlet kabupatennya. Mutasi stok manual hanya admin utama. Tanpa Beranda omzet, Kasir, Jualan SF, rekap Tim SF, dan Pengguna — batasannya ditegakkan di server. Akun gudang lama tanpa kabupaten diblokir sampai diatur admin.
 - **Snapshot harga**: tiap transaksi menyimpan harga jual + modal saat itu; perubahan harga produk/Database Harga tidak mengubah penjualan, rekap, riwayat kasir, dan laporan lama — penjualan baru memakai harga terbaru.
 - **Kasir** hanya menu Kasir: riwayat transaksi SF di kabupaten tugasnya (jumlah transaksi, qty, uang Tunai/Transfer/Finpay) dan tombol **Unduh laporan penjualan** (CSV untuk Excel sesuai kabupaten + filter aktif, dengan ringkasan total per metode pembayaran).
 - **SF** hanya menu Jualan SF: input penjualan per outlet (multi-produk, pilih SN, Tunai/Transfer/Finpay), edit/hapus di hari yang sama.
-- **Pelanggan** tanpa login hanya melihat katalog dan order via WhatsApp.
 - Database outlet (upload Excel), upload SN per nama SF, dan Database Harga (harga jual & modal otomatis mengikuti nama produk).
 - **Daftar SN dropdown**: di menu Stok, Daftar SN disimpelkan dengan dropdown Per SF (termasuk stok kasir) dan Per produk — jumlah pada tiap pilihan mengikuti filter lain yang aktif — ditambah dropdown Status berjumlah dan pencarian SN/MSISDN. Daftar hanya menampilkan SN pilihan itu (50 pertama, bisa tampilkan semua) dengan tanggal masuk/terjual, ringkasan hasil, dan tombol Reset pilihan. Pilih banyak berfungsi dalam hasil filter: centang per SN atau pilih semua yang tampil, lalu **Hapus terpilih** (stok berkurang, mutasi keluar tercatat; SN terjual tidak bisa dihapus) atau **Pindahkan** ke SF/stok kasir lain; tanpa centang, pindah berlaku untuk semua SN tersedia hasil pilihan. Hak Admin Gudang per kabupaten berlaku pada pilihan SF, daftar, hapus, dan pindah.
 - **Menu Stok ringkas + Detail produk**: daftar produk satu panel ringkas (nama, brand/kategori, harga jual & modal, SN tersedia dan pemegangnya, stok pcs) dengan tombol Detail/Mutasi/Ubah/Hapus. Detail membuka semua data stok SF produk itu (ringkasan, rincian per SF termasuk stok kasir, daftar SN filter status Semua/Tersedia/Terjual/Keluar dan pencarian SN/MSISDN/nama SF). **Tracking stok bertanggal**: tiap SN menampilkan tanggal+jam masuk dan terjual; riwayat mutasi di Detail dan menu Stok menampilkan tanggal+jam WITA tiap stok masuk/keluar/opname/penjualan/retur dengan filter dari–sampai tanggal dan jenis mutasi. Admin Gudang hanya melihat data kabupaten tugasnya.
@@ -111,23 +111,22 @@ Ikuti petunjuknya (pilih redirect HTTP → HTTPS). Sertifikat diperpanjang otoma
 ## 8. Langkah pertama di aplikasi
 
 1. Buka domain Anda, **buat akun admin pertama** (password minimal 8 karakter).
-2. Menu **Beranda**: isi nama toko & nomor WhatsApp katalog (format `628…`).
-3. Menu **Tim SF → Database Outlet**: upload file outlet Excel
+2. Menu **Tim SF → Database Outlet**: upload file outlet Excel
    (kolom `ID | Nama Outlet | Kabupaten | Nama SF`). Nama SF yang belum terdaftar
    otomatis dibuatkan anggota SF.
-4. Menu **Stok → Database Harga**: isi harga jual & modal per nama produk
+3. Menu **Stok → Database Harga**: isi harga jual & modal per nama produk
    (manual atau upload file `Nama Produk | Harga Jual | Harga Modal`).
-5. Menu **Stok → Upload SN dari file**: upload SN
+4. Menu **Stok → Upload SN dari file**: upload SN
    (kolom `Nama Produk | SN | MSISDN | Nama SF`; MSISDN kosong untuk voucher,
    Nama SF kosong = stok kasir).
    **Penting:** format kolom SN & MSISDN di Excel sebagai **Text** sebelum mengetik/menempel,
    supaya tidak berubah jadi notasi ilmiah seperti `8,9621E+18`.
-6. Menu **Pengguna**: buat akun Admin Gudang per kabupaten, kasir per kabupaten, dan akun SF
+5. Menu **Pengguna**: buat akun Admin Gudang per kabupaten, kasir per kabupaten, dan akun SF
    (dikaitkan ke anggota SF). Kabupaten tugas Admin Gudang/kasir dipilih dari dropdown
    (Gianyar, Karangasem, Bangli, Klungkung, ditambah kabupaten lain dari database
    outlet/anggota SF); kabupaten yang sudah dipegang user aktif lain dengan role sama
    ditandai dan tidak bisa dipilih. Bagikan domain aplikasi ke tim;
-   mereka masuk lewat tombol **Masuk sebagai tim**.
+   mereka login dari form login yang tampil saat website dibuka.
 
 ## 9. Backup database
 

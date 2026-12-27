@@ -79,7 +79,6 @@ WiFi, tampil juga nama dan sandi hotspot darurat (panel bisa dibuka di
      otomatis jadi anggota SF.
    - Menu **Pengguna**: buat akun kasir (wajib kabupaten tugas, satu kasir
      aktif per kabupaten) dan akun SF sesuai nama SF.
-   - Pengaturan nama toko & nomor WhatsApp untuk katalog.
 
 ## 6. Buka akses dari luar rumah (untuk tim SF)
 

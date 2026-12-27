@@ -3,7 +3,7 @@
     "express": "^4.19.2",
     "xlsx": "^0.18.5"
   },
-  "description": "Aplikasi penjualan perdana & voucher Telkomsel: tracker tim SF, riwayat kasir per kabupaten, katalog order WhatsApp, stok & SN.",
+  "description": "Aplikasi penjualan perdana & voucher Telkomsel: tracker tim SF, riwayat kasir per kabupaten, stok & SN. Login wajib; tanpa katalog publik.",
   "engines": {
     "node": ">=22"
   },
@@ -13,5 +13,5 @@
     "start": "node server.js",
     "start:bun": "bun server.js"
   },
-  "version": "1.7.0"
+  "version": "1.8.0"
 }

@@ -52,7 +52,6 @@ const db = openDatabase(path.join(ROOT, 'data', 'aplikasi.db'));
 db.exec(`
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
-CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS sf_members (
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, regency TEXT NOT NULL DEFAULT '',
   active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (datetime('now')));
@@ -68,7 +67,7 @@ CREATE TABLE IF NOT EXISTS products (
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'perdana',
   brand TEXT NOT NULL DEFAULT '', price INTEGER NOT NULL DEFAULT 0, cost INTEGER NOT NULL DEFAULT 0,
   stock INTEGER NOT NULL DEFAULT 0, min_stock INTEGER NOT NULL DEFAULT 5,
-  in_catalog INTEGER NOT NULL DEFAULT 1, active INTEGER NOT NULL DEFAULT 1,
+  active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE UNIQUE INDEX IF NOT EXISTS idx_products_name ON products (lower(name));
 CREATE TABLE IF NOT EXISTS product_prices (
@@ -159,13 +158,6 @@ function hashPassword(password, salt) {
 }
 function newToken() { return crypto.randomBytes(32).toString('hex'); }
 function tokenHash(token) { return crypto.createHmac('sha256', SESSION_SECRET).update(token).digest('hex'); }
-function getSetting(key, fallback = '') {
-  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
-  return row ? row.value : fallback;
-}
-function setSetting(key, value) {
-  db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, String(value));
-}
 function err(res, status, message) { return res.status(status).json({ ok: false, error: message }); }
 const clean = (v) => String(v ?? '').trim();
 const toInt = (v) => { const n = parseInt(String(v ?? '').replace(/[^\d-]/g, ''), 10); return Number.isFinite(n) ? n : 0; };
@@ -306,8 +298,8 @@ function findOrCreateProduct(name, hasMsisdn) {
     const lower = clean(name).toLowerCase();
     const brand = lower.includes('byu') ? 'BYU' : lower.includes('simpati') ? 'Simpati' : 'Telkomsel';
     const category = hasMsisdn ? 'perdana' : 'voucher';
-    const info = db.prepare('INSERT INTO products(name,category,brand,price,cost,in_catalog) VALUES(?,?,?,?,?,?)')
-      .run(clean(name), category, brand, price ? price.price : 0, price ? price.cost : 0, price && price.price > 0 ? 1 : 0);
+    const info = db.prepare('INSERT INTO products(name,category,brand,price,cost) VALUES(?,?,?,?,?)')
+      .run(clean(name), category, brand, price ? price.price : 0, price ? price.cost : 0);
     p = db.prepare('SELECT * FROM products WHERE id = ?').get(Number(info.lastInsertRowid));
     created = true;
   }
@@ -317,8 +309,8 @@ function findOrCreateProduct(name, hasMsisdn) {
 function applyPriceBook(product) {
   const price = priceForProductName(product.name);
   if (!price) return product;
-  db.prepare('UPDATE products SET price = ?, cost = ?, in_catalog = CASE WHEN ? > 0 THEN 1 ELSE in_catalog END WHERE id = ?')
-    .run(price.price, price.cost, price.price, product.id);
+  db.prepare('UPDATE products SET price = ?, cost = ? WHERE id = ?')
+    .run(price.price, price.cost, product.id);
   return db.prepare('SELECT * FROM products WHERE id = ?').get(product.id);
 }
 
@@ -362,15 +354,15 @@ function normalizeMsisdn(v) {
 const validSn = (sn) => /^\d{8,25}$/.test(sn);
 const validMsisdn = (m) => /^0\d{9,14}$/.test(m);
 
-// ---------- Auth & katalog publik ----------
+// ---------- Auth (tanpa login hanya form login) ----------
 app.get('/api/bootstrap', (req, res) => {
   const userCount = db.prepare('SELECT COUNT(*) c FROM users').get().c;
   const user = currentUser(req);
+  // Tanpa login tidak ada data produk/stok/penjualan yang dikirim:
+  // hanya status perlu-setup dan user sesi (bila sudah login).
   res.json({
     ok: true, needsSetup: userCount === 0,
     user: user ? publicUser(user) : null,
-    shopName: getSetting('shop_name', 'Toko Perdana & Voucher'),
-    whatsapp: getSetting('whatsapp', ''),
   });
 });
 app.post('/api/setup-admin', (req, res) => {
@@ -417,13 +409,6 @@ app.post('/api/change-password', requireRole(), (req, res) => {
   const token = startSession(res, req.user.id);
   res.json({ ok: true, token });
 });
-app.get('/api/catalog', (req, res) => {
-  const products = db.prepare(
-    'SELECT id,name,category,brand,price,stock FROM products WHERE active = 1 AND in_catalog = 1 AND price > 0 ORDER BY category, name'
-  ).all();
-  res.json({ ok: true, shopName: getSetting('shop_name', 'Toko Perdana & Voucher'), whatsapp: getSetting('whatsapp', ''), products });
-});
-
 // ---------- Beranda (admin) ----------
 app.get('/api/dashboard', requireRole('admin'), (req, res) => {
   const today = todayWita();
@@ -528,17 +513,11 @@ app.delete('/api/sf-members/:id', requireRole('admin'), (req, res) => {
   db.prepare('DELETE FROM sf_members WHERE id = ?').run(Number(req.params.id));
   res.json({ ok: true });
 });
-app.post('/api/settings', requireRole('admin'), (req, res) => {
-  setSetting('shop_name', clean(req.body.shopName));
-  setSetting('whatsapp', clean(req.body.whatsapp).replace(/[^\d]/g, ''));
-  res.json({ ok: true });
-});
-
 // ---------- Stok (admin & Admin Gudang): produk, database harga, SN ----------
 app.get('/api/products', requireRole('admin', 'gudang'), (req, res) => {
   if (!requireGudangRegency(req, res)) return;
   const regency = gudangRegency(req); // '' = admin melihat semua
-  const products = db.prepare('SELECT * FROM products ORDER BY category, name').all();
+  const products = db.prepare('SELECT id,name,category,brand,price,cost,stock,min_stock,active,created_at FROM products ORDER BY category, name').all();
   const prices = db.prepare('SELECT * FROM product_prices ORDER BY name').all();
   // Tracking stok masuk & keluar (mutasi + penjualan + retur) dengan tanggal;
   // Admin Gudang hanya kabupaten tugasnya, admin bisa memfilter kabupaten.
@@ -569,7 +548,7 @@ app.get('/api/products', requireRole('admin', 'gudang'), (req, res) => {
 app.get('/api/products/:id/detail', requireRole('admin', 'gudang'), (req, res) => {
   if (!requireGudangRegency(req, res)) return;
   const regency = gudangRegency(req);
-  const product = db.prepare('SELECT * FROM products WHERE id = ?').get(Number(req.params.id));
+  const product = db.prepare('SELECT id,name,category,brand,price,cost,stock,min_stock,active,created_at FROM products WHERE id = ?').get(Number(req.params.id));
   if (!product) return err(res, 404, 'Produk tidak ditemukan.');
   let serials = db.prepare(
     `SELECT s.id, s.sn, s.msisdn, s.sf_member_id, s.status, s.created_at,
@@ -630,14 +609,14 @@ app.post('/api/products', requireRole('admin', 'gudang'), (req, res) => {
   const dup = db.prepare('SELECT id FROM products WHERE lower(name) = lower(?) AND id IS NOT ?').get(name, id);
   if (dup) return err(res, 400, 'Nama produk sudah ada.');
   const fields = [name, clean(b.category) || 'perdana', clean(b.brand), toInt(b.price), toInt(b.cost),
-    toInt(b.minStock), b.inCatalog === false ? 0 : 1, b.active === false ? 0 : 1];
+    toInt(b.minStock), b.active === false ? 0 : 1];
   let productId = id;
   if (id) {
-    db.prepare('UPDATE products SET name=?,category=?,brand=?,price=?,cost=?,min_stock=?,in_catalog=?,active=? WHERE id=?')
+    db.prepare('UPDATE products SET name=?,category=?,brand=?,price=?,cost=?,min_stock=?,active=? WHERE id=?')
       .run(...fields, id);
   } else {
-    const info = db.prepare('INSERT INTO products(name,category,brand,price,cost,stock,min_stock,in_catalog,active) VALUES(?,?,?,?,?,?,?,?,?)')
-      .run(fields[0], fields[1], fields[2], fields[3], fields[4], req.user.role === 'admin' ? toInt(b.stock) : 0, fields[5], fields[6], fields[7]);
+    const info = db.prepare('INSERT INTO products(name,category,brand,price,cost,stock,min_stock,active) VALUES(?,?,?,?,?,?,?,?)')
+      .run(fields[0], fields[1], fields[2], fields[3], fields[4], req.user.role === 'admin' ? toInt(b.stock) : 0, fields[5], fields[6]);
     productId = Number(info.lastInsertRowid);
   }
   // Harga produk ikut tersimpan ke database harga per nama produk.
