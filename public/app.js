@@ -121,6 +121,142 @@ function modal(html) {
 }
 function closeModal() { document.getElementById('modal-back')?.remove(); }
 
+// ---------- Print penjualan SF (bukti transaksi & laporan) ----------
+// Kop bawaan PT Cahaya Gemilang Cellular; admin mengubahnya di menu
+// Pengguna → Kop & Format Cetakan, tersimpan di server untuk semua role.
+let printSettingsCache = null;
+async function fetchPrintSettings(force = false) {
+  if (!force && printSettingsCache) return printSettingsCache;
+  const d = await api('/api/print-settings');
+  printSettingsCache = d.printSettings;
+  return printSettingsCache;
+}
+function fmtTanggal(ymd) {
+  const d = new Date(String(ymd || '') + 'T00:00:00+08:00');
+  if (Number.isNaN(d.getTime())) return esc(ymd || '-');
+  return new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Makassar', day: 'numeric', month: 'long', year: 'numeric',
+  }).format(d);
+}
+function kopHtml(ps) {
+  const lines = [ps.address, ps.phone ? 'Telp. ' + ps.phone : '', ps.headerNote].filter(Boolean);
+  return `<div class="print-kop">
+    <div class="print-company">${esc(ps.companyName || 'PT Cahaya Gemilang Cellular')}</div>
+    ${lines.map((l) => `<div class="print-kop-line">${esc(l)}</div>`).join('')}
+  </div>`;
+}
+function printMetaHtml(pairs) {
+  return `<div class="print-meta">${pairs.filter(([, v]) => v !== '' && v != null)
+    .map(([k, v]) => `<div><span class="print-meta-key">${esc(k)}:</span> ${v}</div>`).join('')}</div>`;
+}
+function printDocHtml(ps, title, bodyHtml) {
+  return `<div class="print-doc">
+    ${kopHtml(ps)}
+    <div class="print-title">${esc(title)}</div>
+    ${bodyHtml}
+    ${ps.footerNote ? `<div class="print-footer">${esc(ps.footerNote)}</div>` : ''}
+  </div>`;
+}
+// Pratinjau cetak bersih di modal; tombol Cetak/Simpan PDF memakai
+// window.print() dan CSS cetak hanya mencetak dokumennya (menu/tombol
+// aplikasi tidak ikut tercetak).
+function openPrintPreview(title, docHtml) {
+  let area = document.getElementById('print-area');
+  if (!area) {
+    area = document.createElement('div');
+    area.id = 'print-area';
+    document.body.appendChild(area);
+  }
+  area.innerHTML = docHtml;
+  const box = modal(`<h3 style="margin-top:0">${esc(title)}</h3>
+    <div class="print-preview">${docHtml}</div>
+    <p class="small muted">Cetak ke printer atau simpan sebagai PDF dari dialog cetak browser/HP.
+    Bila dialog tidak terbuka di aplikasi ini, pakai menu Cetak pada browser.</p>
+    <div class="row">
+      <button class="primary" id="print-now">🖨️ Cetak / Simpan PDF</button>
+      <button class="ghost shrink" id="print-close">Tutup</button>
+    </div>`);
+  box.querySelector('#print-now').addEventListener('click', () => window.print());
+  box.querySelector('#print-close').addEventListener('click', closeModal);
+}
+async function printVisit(group) {
+  const d = await api('/api/print/visit/' + encodeURIComponent(group));
+  printSettingsCache = d.printSettings;
+  const rows = d.sales;
+  const first = rows[0];
+  const body = `
+    ${printMetaHtml([
+      ['Tanggal', `${fmtTanggal(first.sale_date)} · ${fmtWita(first.created_at)}`],
+      ['SF', esc(first.sf_name || '-')],
+      ['Outlet', `${esc(first.outlet_name)}${first.regency ? ' · ' + esc(first.regency) : ''}`],
+      ['Metode pembayaran', esc(first.payment_method)],
+      ['Catatan', first.note ? esc(first.note) : ''],
+    ])}
+    <table class="print-table">
+      <tr><th>Produk</th><th>SN / MSISDN</th><th class="num">Qty</th><th class="num">Harga</th><th class="num">Total</th></tr>
+      ${rows.map((s) => `<tr>
+        <td>${esc(s.product_name)}</td>
+        <td class="print-serial">${s.serials.map((x) => esc(x.sn) + (x.msisdn ? '<br>' + esc(x.msisdn) : '')).join('<br>') || '-'}</td>
+        <td class="num">${num(s.qty)}</td>
+        <td class="num">${rp(s.unit_price)}</td>
+        <td class="num"><b>${rp(s.total)}</b></td>
+      </tr>`).join('')}
+      <tr class="print-total-row"><td colspan="2">TOTAL</td><td class="num">${num(d.qty)}</td><td></td><td class="num">${rp(d.total)}</td></tr>
+    </table>
+    <div class="print-sign">
+      <div>SF<br><br><br><span class="print-sign-line">${esc(first.sf_name || '')}</span></div>
+      <div>Outlet<br><br><br><span class="print-sign-line">${esc(first.outlet_name)}</span></div>
+    </div>`;
+  openPrintPreview('Bukti Penjualan SF', printDocHtml(d.printSettings, 'Bukti Penjualan SF', body));
+}
+async function printKasirReport() {
+  const d = await api('/api/kasir/laporan?' + kasirParams().toString());
+  printSettingsCache = d.printSettings;
+  const methodValue = (row, m) => m === 'Tunai' ? row.tunai : m === 'Transfer' ? row.transfer : row.finpay;
+  const methodLabel = d.shownMethods.length === 3 ? 'Semua metode' : d.shownMethods.join(' + ');
+  const body = `
+    ${printMetaHtml([
+      ['Kabupaten', esc(d.regency || 'Semua kabupaten')],
+      ['Periode', esc(d.periodLabel)],
+      ['Metode pembayaran', esc(methodLabel)],
+      ['Pencarian', d.q ? esc(d.q) : ''],
+      ['Dicetak', fmtWita(new Date().toISOString().replace('T', ' ').slice(0, 19))],
+    ])}
+    <table class="print-table">
+      <tr><th>Ringkasan</th><th class="num">Jumlah</th></tr>
+      <tr><td>Total transaksi</td><td class="num">${num(d.summary.transactions)}</td></tr>
+      <tr><td>Total qty</td><td class="num">${num(d.summary.qty)} pcs</td></tr>
+      ${d.shownMethods.map((m) => `<tr><td>Total ${esc(m)}</td><td class="num">${rp(methodValue(d.summary, m))}</td></tr>`).join('')}
+      <tr class="print-total-row"><td>TOTAL UANG</td><td class="num">${rp(d.summary.total)}</td></tr>
+    </table>
+    ${d.perSf.length ? `<div class="print-section">Rincian per SF</div>
+    <table class="print-table">
+      <tr><th>SF</th><th class="num">Transaksi</th><th class="num">Qty</th>${d.shownMethods.map((m) => `<th class="num">${esc(m)}</th>`).join('')}<th class="num">Uang</th></tr>
+      ${d.perSf.map((r) => `<tr><td>${esc(r.sfName)}</td><td class="num">${num(r.transactions)}</td><td class="num">${num(r.qty)}</td>${d.shownMethods.map((m) => `<td class="num">${rp(methodValue(r, m))}</td>`).join('')}<td class="num"><b>${rp(r.total)}</b></td></tr>`).join('')}
+    </table>` : ''}
+    <div class="print-section">Daftar transaksi</div>
+    ${d.sales.length ? `<table class="print-table">
+      <tr><th>Tanggal</th><th>SF / Outlet</th><th>Produk</th><th>SN / MSISDN</th><th class="num">Qty</th><th class="num">Total</th><th>Metode</th></tr>
+      ${d.sales.map((s) => `<tr>
+        <td>${esc(s.sale_date)}</td>
+        <td>${esc(s.sf_name || '-')}<br><span class="print-dim">${esc(s.outlet_name)}${s.regency ? ' · ' + esc(s.regency) : ''}</span></td>
+        <td>${esc(s.product_name)}</td>
+        <td class="print-serial">${s.serials.map((x) => esc(x.sn) + (x.msisdn ? '<br>' + esc(x.msisdn) : '')).join('<br>') || '-'}</td>
+        <td class="num">${num(s.qty)}</td>
+        <td class="num">${rp(s.total)}</td>
+        <td>${esc(s.payment_method)}</td>
+      </tr>`).join('')}
+      <tr class="print-total-row"><td colspan="4">TOTAL</td><td class="num">${num(d.summary.qty)}</td><td class="num">${rp(d.summary.total)}</td><td></td></tr>
+    </table>` : '<p>Tidak ada transaksi pada filter ini.</p>'}`;
+  openPrintPreview('Laporan Penjualan SF', printDocHtml(d.printSettings, 'Laporan Penjualan SF', body));
+}
+function bindPrintButtons(root) {
+  (root || document).querySelectorAll('[data-print-visit]').forEach((b) =>
+    b.addEventListener('click', async () => {
+      try { await printVisit(b.dataset.printVisit); } catch (e) { toast(e.message, true); }
+    }));
+}
+
 const TABS = {
   admin: [
     ['beranda', '🏠', 'Beranda'], ['kasir', '🧾', 'Kasir'], ['timsf', '👥', 'Tim SF'],
@@ -397,8 +533,11 @@ async function viewKasir() {
       </div>
       ${f.period === 'date' ? `<label>Tanggal</label><input type="date" id="k-date" value="${esc(f.date)}">` : ''}
       <label>Cari nama SF / outlet / produk</label><input id="k-q" value="${esc(f.q)}" placeholder="Ketik lalu tekan Enter">
-      <button class="primary" id="k-laporan" style="margin-top:12px">Unduh laporan penjualan</button>
-      <p class="small muted" style="margin:8px 0 0">CSV untuk Excel, sesuai kabupaten dan filter di atas, lengkap dengan ringkasan total per metode pembayaran.</p>
+      <div class="row" style="margin-top:12px">
+        <button class="primary" id="k-laporan">Unduh laporan penjualan</button>
+        <button class="ghost shrink" id="k-print-laporan">🖨️ Print laporan</button>
+      </div>
+      <p class="small muted" style="margin:8px 0 0">CSV untuk Excel atau cetak laporan berkop perusahaan, sesuai kabupaten dan filter di atas, lengkap dengan ringkasan total per metode pembayaran.</p>
     </div>
     <div class="grid cols3">
       <div class="card stat" style="margin:0"><div class="label">Transaksi</div><div class="value">${num(d.summary.transactions)}</div></div>
@@ -418,7 +557,9 @@ async function viewKasir() {
         ${payBadge(s.payment_method)}<br>
         <span class="small muted">${esc(s.sale_date)} · SF ${esc(s.sf_name || '-')} · ${esc(s.regency)}</span><br>
         <span class="small muted">${s.serials.map((x) => esc(x.sn) + (x.msisdn ? ' (' + esc(x.msisdn) + ')' : '')).join(', ')}</span>
-      </div></div>`).join('') : '<p class="muted">Tidak ada transaksi.</p>'}
+      </div>
+      <button class="ghost small shrink" data-print-visit="${esc(s.visit_group)}" title="Print bukti penjualan" aria-label="Print bukti penjualan">🖨️</button>
+      </div>`).join('') : '<p class="muted">Tidak ada transaksi.</p>'}
     </div>`;
   bindHeader();
   const allBox = document.getElementById('k-method-all');
@@ -448,6 +589,10 @@ async function viewKasir() {
       toast('Laporan penjualan diunduh.');
     } catch (e) { toast(e.message, true); }
   });
+  document.getElementById('k-print-laporan').addEventListener('click', async () => {
+    try { await printKasirReport(); } catch (e) { toast(e.message, true); }
+  });
+  bindPrintButtons($app);
 }
 
 // ---------- Jualan SF ----------
@@ -509,6 +654,7 @@ async function renderJualanMain() {
       <span class="small muted">${esc(first.sale_date)} · ${rows.map((r) => `${esc(r.product_name)} × ${num(r.qty)}`).join(', ')}</span><br>
       <span class="small muted">${rows.flatMap((r) => r.serials.map((x) => esc(x.sn) + (x.msisdn ? ' (' + esc(x.msisdn) + ')' : ''))).join(', ')}</span>
     </div>
+    <button class="ghost small shrink" data-print-visit="${esc(group)}" title="Print bukti penjualan" aria-label="Print bukti penjualan">🖨️</button>
     ${editable ? `<button class="ghost small shrink" data-edit-visit="${group}">✏️ Ubah</button>
                   <button class="danger small shrink" data-del-visit="${group}">🗑️</button>` : '<span class="badge shrink">Terkunci</span>'}
     </div>`;
@@ -626,6 +772,7 @@ async function renderJualanMain() {
       renderJualanMain();
     } catch (e) { toast(e.message, true); }
   }));
+  bindPrintButtons(main);
 }
 async function pickSerials(productId) {
   const p = jualan.products.find((x) => x.id === productId);
@@ -1375,6 +1522,9 @@ async function viewPengguna() {
   const data = await api('/api/users');
   const ts = await api('/api/turnstile').catch(() => null);
   const bk = await api('/api/backups').catch(() => null);
+  const ps = await fetchPrintSettings(true).catch(() => ({
+    companyName: 'PT Cahaya Gemilang Cellular', address: '', phone: '', headerNote: '', footerNote: '',
+  }));
   const fmtSize = (n) => n >= 1048576 ? (n / 1048576).toFixed(1).replace('.', ',') + ' MB'
     : Math.max(1, Math.round(n / 1024)) + ' KB';
   $app.innerHTML = headerHtml('Pengguna') + `
@@ -1394,6 +1544,20 @@ async function viewPengguna() {
       <button class="ghost small shrink" data-user-edit="${u.id}">Ubah</button>
       <button class="danger small shrink" data-user-del="${u.id}">Hapus</button></div>`).join('')}
       </div>
+    </div>
+    <h2>Kop &amp; Format Cetakan</h2>
+    <div class="card">
+      <p class="small muted">Kop ini tampil pada bukti penjualan SF dan laporan yang di-print
+      (ikon printer di riwayat Jualan SF dan menu Kasir/Laporan, serta tombol Print laporan).
+      Perubahan berlaku pada cetakan berikutnya untuk semua role.</p>
+      <label>Nama perusahaan</label><input id="ps-company" value="${esc(ps.companyName)}" maxlength="120">
+      <label>Alamat (opsional)</label><input id="ps-address" value="${esc(ps.address)}" maxlength="200" placeholder="Mis. Jl. Raya Gianyar, Bali">
+      <label>Telepon (opsional)</label><input id="ps-phone" value="${esc(ps.phone)}" maxlength="60" placeholder="Mis. 0361-123456">
+      <label>Teks kop tambahan (opsional)</label><input id="ps-header" value="${esc(ps.headerNote)}" maxlength="200" placeholder="Mis. Penjualan perdana &amp; voucher Telkomsel">
+      <label>Catatan kaki (opsional)</label><textarea id="ps-footer" rows="2" maxlength="300" placeholder="Mis. Terima kasih. Barang yang sudah dibeli tidak dapat ditukar.">${esc(ps.footerNote)}</textarea>
+      <label>Pratinjau kop</label>
+      <div class="print-preview" id="ps-preview"></div>
+      <button class="primary" id="ps-save" style="margin-top:12px">Simpan kop &amp; format cetakan</button>
     </div>
     <h2>Backup database harian</h2>
     <div class="card">
@@ -1438,6 +1602,29 @@ async function viewPengguna() {
       login, perbaiki/nonaktifkan key di sini, lalu hapus baris itu dan restart lagi.</p>
     </div>`;
   bindHeader();
+  const psValues = () => ({
+    companyName: document.getElementById('ps-company').value,
+    address: document.getElementById('ps-address').value,
+    phone: document.getElementById('ps-phone').value,
+    headerNote: document.getElementById('ps-header').value,
+    footerNote: document.getElementById('ps-footer').value,
+  });
+  const psRenderPreview = () => {
+    const v = psValues();
+    document.getElementById('ps-preview').innerHTML =
+      printDocHtml(v, 'Bukti Penjualan SF', '<p style="margin:0">Isi bukti/laporan tampil di sini saat dicetak.</p>');
+  };
+  ['ps-company', 'ps-address', 'ps-phone', 'ps-header', 'ps-footer'].forEach((id) =>
+    document.getElementById(id)?.addEventListener('input', psRenderPreview));
+  psRenderPreview();
+  document.getElementById('ps-save')?.addEventListener('click', async () => {
+    try {
+      const r = await api('/api/print-settings', { method: 'POST', body: psValues() });
+      printSettingsCache = r.printSettings;
+      toast(r.message || 'Kop & format cetakan tersimpan.');
+      viewPengguna();
+    } catch (e) { toast(e.message, true); }
+  });
   document.getElementById('bk-create')?.addEventListener('click', async () => {
     try {
       const r = await api('/api/backups', { method: 'POST', body: {} });

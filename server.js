@@ -464,6 +464,29 @@ async function turnstileSiteverify(secretKey, token, remoteIp) {
   return res.json();
 }
 
+// ---------- Kop & format cetakan (print penjualan SF) ----------
+// Kop bawaan PT Cahaya Gemilang Cellular; admin utama bisa mengubah nama
+// perusahaan, alamat, telepon, teks kop tambahan, dan catatan kaki di menu
+// Pengguna → Kop & Format Cetakan. Tersimpan sebagai JSON di app_settings
+// dan berlaku pada cetakan berikutnya untuk semua role.
+const DEFAULT_PRINT_SETTINGS = {
+  companyName: 'PT Cahaya Gemilang Cellular',
+  address: '',
+  phone: '',
+  headerNote: '',
+  footerNote: '',
+};
+function printSettings() {
+  let saved = {};
+  try { saved = JSON.parse(getSetting('print_settings') || '{}') || {}; } catch (_) { saved = {}; }
+  const out = { ...DEFAULT_PRINT_SETTINGS };
+  for (const key of Object.keys(DEFAULT_PRINT_SETTINGS)) {
+    if (typeof saved[key] === 'string') out[key] = saved[key];
+  }
+  if (!clean(out.companyName)) out.companyName = DEFAULT_PRINT_SETTINGS.companyName;
+  return out;
+}
+
 // ---------- Auth (tanpa login hanya form login) ----------
 app.get('/api/bootstrap', (req, res) => {
   const userCount = db.prepare('SELECT COUNT(*) c FROM users').get().c;
@@ -601,6 +624,24 @@ app.get('/api/backups/:name/download', requireRole('admin'), (req, res) => {
   res.setHeader('Content-Type', 'application/octet-stream');
   res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
   res.sendFile(file);
+});
+// Kop & format cetakan: semua role yang login boleh membaca (untuk mencetak
+// bukti/laporan), hanya admin utama yang boleh mengubah.
+app.get('/api/print-settings', requireRole(), (req, res) => {
+  res.json({ ok: true, printSettings: printSettings() });
+});
+app.post('/api/print-settings', requireRole('admin'), (req, res) => {
+  const b = req.body || {};
+  const next = {
+    companyName: clean(b.companyName).slice(0, 120),
+    address: clean(b.address).slice(0, 200),
+    phone: clean(b.phone).slice(0, 60),
+    headerNote: clean(b.headerNote).slice(0, 200),
+    footerNote: clean(b.footerNote).slice(0, 300),
+  };
+  if (!next.companyName) return err(res, 400, 'Nama perusahaan pada kop wajib diisi.');
+  setSetting('print_settings', JSON.stringify(next));
+  res.json({ ok: true, printSettings: printSettings(), message: 'Kop & format cetakan tersimpan. Berlaku pada cetakan berikutnya.' });
 });
 // ---------- Beranda (admin) ----------
 app.get('/api/dashboard', requireRole('admin'), (req, res) => {
@@ -1398,6 +1439,32 @@ app.get('/api/sf/sales', requireRole('admin', 'sf'), (req, res) => {
   ).get(sfId, today);
   res.json({ ok: true, sales, today, todayAgg: agg });
 });
+// Data cetak bukti satu transaksi (satu kunjungan outlet): rincian produk
+// lengkap SN/MSISDN + kop. Hak akses mengikuti role: admin semua, SF hanya
+// penjualannya sendiri, kasir/Admin Gudang hanya kabupaten tugasnya.
+app.get('/api/print/visit/:group', requireRole(), (req, res) => {
+  const sales = saleRowsWithSerials('s.visit_group = ?', [clean(req.params.group)])
+    .sort((a, b) => a.id - b.id);
+  if (!sales.length) return err(res, 404, 'Penjualan tidak ditemukan.');
+  const first = sales[0];
+  const u = req.user;
+  if (u.role === 'sf' && first.sf_member_id !== u.sf_member_id) {
+    return err(res, 403, 'Ini bukan penjualan Anda.');
+  }
+  if (u.role === 'kasir' || u.role === 'gudang') {
+    if (!clean(u.regency)) {
+      return err(res, 403, `Kabupaten tugas ${u.role === 'gudang' ? 'Admin Gudang' : 'kasir'} belum diatur admin.`);
+    }
+    if (regKey(first.regency) !== regKey(u.regency)) {
+      return err(res, 403, 'Transaksi ini bukan dari kabupaten tugas Anda.');
+    }
+  }
+  res.json({
+    ok: true, printSettings: printSettings(), sales,
+    total: sales.reduce((a, s) => a + s.total, 0),
+    qty: sales.reduce((a, s) => a + s.qty, 0),
+  });
+});
 function validatePayment(method) {
   const m = clean(method) || 'Tunai';
   if (!['Tunai', 'Transfer', 'Finpay'].includes(m)) throw new Error('Metode pembayaran harus Tunai, Transfer, atau Finpay.');
@@ -1587,6 +1654,22 @@ app.get('/api/kasir/history', requireRole('admin', 'kasir', 'gudang'), (req, res
       ? db.prepare("SELECT DISTINCT regency FROM outlets WHERE regency <> '' ORDER BY regency").all().map((r) => r.regency)
       : [regency].filter(Boolean);
     res.json({ ok: true, regency, regencies, methods, summary, perSf, sales: sales.slice(0, 300) });
+  } catch (e) { return err(res, 400, e.message); }
+});
+// Data cetak laporan penjualan SF menu Kasir & Laporan Admin Gudang:
+// kabupaten + filter yang sama persis dengan riwayat di layar dan CSV,
+// lengkap ringkasan per metode, rincian per SF, dan SN/MSISDN tiap baris.
+app.get('/api/kasir/laporan', requireRole('admin', 'kasir', 'gudang'), (req, res) => {
+  try {
+    const { regency, period, methods, q, sales, summary, perSf } = kasirSales(req);
+    const shownMethods = (!methods.length || methods.length === 3)
+      ? ['Tunai', 'Transfer', 'Finpay'] : methods;
+    const periodLabel = { today: 'Hari ini', month: 'Bulan ini', date: clean(req.query.date) || 'Pilih tanggal', all: 'Semua' }[period] || period;
+    res.json({
+      ok: true, printSettings: printSettings(), regency, period, periodLabel,
+      methods, shownMethods, q, summary, perSf,
+      sales: [...sales].reverse(),
+    });
   } catch (e) { return err(res, 400, e.message); }
 });
 // Laporan penjualan SF (CSV untuk Excel) menu Kasir & Laporan Admin Gudang:
