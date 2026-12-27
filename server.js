@@ -700,18 +700,70 @@ app.post('/api/stock/adjust', requireRole('admin'), (req, res) => {
   } catch (e) { db.exec('ROLLBACK'); throw e; }
   res.json({ ok: true, stock: product.stock + delta });
 });
+// Daftar SN disimpelkan dengan dropdown Per SF (termasuk stok kasir) dan
+// Per produk, dropdown Status, dan pencarian SN/MSISDN. Jumlah pada tiap
+// pilihan dropdown mengikuti filter lain yang sedang aktif. Admin Gudang
+// hanya SN milik SF kabupaten tugasnya (stok kasir tidak tampil untuknya).
+function serialScopeRows(req) {
+  const regency = gudangRegency(req);
+  let rows = db.prepare(
+    `SELECT s.*, p.name product_name, m.name sf_name, m.regency sf_regency,
+            sa.created_at sold_at, sa.outlet_name
+     FROM serials s
+     JOIN products p ON p.id = s.product_id
+     LEFT JOIN sf_members m ON m.id = s.sf_member_id
+     LEFT JOIN sales sa ON sa.id = s.sale_id
+     ORDER BY s.id DESC`
+  ).all();
+  if (regency) rows = rows.filter((r) => r.sf_member_id && regKey(r.sf_regency) === regKey(regency));
+  return { regency, rows };
+}
+function serialFilterOf(src) {
+  const sf = clean(src.sf);
+  return {
+    sf: sf === 'kasir' ? 'kasir' : (Number(sf) > 0 ? String(Number(sf)) : ''),
+    productId: Number(src.productId) > 0 ? Number(src.productId) : 0,
+    status: ['available', 'sold', 'out'].includes(clean(src.status)) ? clean(src.status) : '',
+    q: clean(src.q).toLowerCase(),
+  };
+}
+const matchSerialSf = (r, f) => !f.sf || (f.sf === 'kasir' ? !r.sf_member_id : r.sf_member_id === Number(f.sf));
+const matchSerialProduct = (r, f) => !f.productId || r.product_id === f.productId;
+const matchSerialStatus = (r, f) => !f.status || r.status === f.status;
+const matchSerialQ = (r, f) => !f.q || r.sn.toLowerCase().includes(f.q) || (r.msisdn || '').toLowerCase().includes(f.q);
+const matchSerial = (r, f) =>
+  matchSerialSf(r, f) && matchSerialProduct(r, f) && matchSerialStatus(r, f) && matchSerialQ(r, f);
 app.get('/api/serials', requireRole('admin', 'gudang'), (req, res) => {
   if (!requireGudangRegency(req, res)) return;
-  const regency = gudangRegency(req);
-  const q = clean(req.query.q);
-  let rows = db.prepare(
-    `SELECT s.*, p.name product_name, m.name sf_name, m.regency sf_regency FROM serials s
-     JOIN products p ON p.id = s.product_id LEFT JOIN sf_members m ON m.id = s.sf_member_id
-     WHERE (? = '' OR s.sn LIKE '%' || ? || '%' OR s.msisdn LIKE '%' || ? || '%')
-     ORDER BY s.id DESC LIMIT 1000`
-  ).all(q, q, q);
-  if (regency) rows = rows.filter((r) => r.sf_member_id && regKey(r.sf_regency) === regKey(regency));
-  res.json({ ok: true, serials: rows.slice(0, 300) });
+  const { regency, rows } = serialScopeRows(req);
+  const f = serialFilterOf(req.query);
+  const filtered = rows.filter((r) => matchSerial(r, f));
+  // Jumlah pilihan Per SF mengikuti filter produk + status + pencarian.
+  const sfBase = rows.filter((r) => matchSerialProduct(r, f) && matchSerialStatus(r, f) && matchSerialQ(r, f));
+  const sfCounts = new Map();
+  for (const r of sfBase) sfCounts.set(r.sf_member_id || 0, (sfCounts.get(r.sf_member_id || 0) || 0) + 1);
+  let members = db.prepare('SELECT * FROM sf_members ORDER BY name').all();
+  if (regency) members = members.filter((m) => sfInRegency(m, regency));
+  const sfOptions = [
+    ...(regency ? [] : [{ id: 'kasir', name: 'Stok kasir (tanpa SF)', regency: '', count: sfCounts.get(0) || 0 }]),
+    ...members.map((m) => ({ id: String(m.id), name: m.name, regency: m.regency, count: sfCounts.get(m.id) || 0 })),
+  ];
+  // Jumlah pilihan Per produk mengikuti filter SF + status + pencarian.
+  const productBase = rows.filter((r) => matchSerialSf(r, f) && matchSerialStatus(r, f) && matchSerialQ(r, f));
+  const productCounts = new Map();
+  for (const r of productBase) productCounts.set(r.product_id, (productCounts.get(r.product_id) || 0) + 1);
+  const productOptions = db.prepare('SELECT id, name FROM products ORDER BY name').all()
+    .map((p) => ({ id: p.id, name: p.name, count: productCounts.get(p.id) || 0 }));
+  // Jumlah pilihan Status mengikuti filter SF + produk + pencarian.
+  const statusBase = rows.filter((r) => matchSerialSf(r, f) && matchSerialProduct(r, f) && matchSerialQ(r, f));
+  const statusCounts = { all: statusBase.length, available: 0, sold: 0, out: 0 };
+  for (const r of statusBase) if (statusCounts[r.status] !== undefined) statusCounts[r.status]++;
+  res.json({
+    ok: true, regency, filter: f,
+    serials: filtered.slice(0, 2000), total: filtered.length,
+    availableTotal: filtered.filter((r) => r.status === 'available').length,
+    sfOptions, productOptions, statusCounts,
+  });
 });
 app.delete('/api/serials/:id', requireRole('admin', 'gudang'), (req, res) => {
   if (!requireGudangRegency(req, res)) return;
@@ -722,17 +774,67 @@ app.delete('/api/serials/:id', requireRole('admin', 'gudang'), (req, res) => {
     if (!sfInRegency(member, req.user.regency)) return err(res, 403, 'SN ini bukan milik SF kabupaten Anda.');
   }
   if (s.status !== 'available') return err(res, 400, 'Hanya SN tersedia yang bisa dihapus.');
+  const member = s.sf_member_id ? db.prepare('SELECT * FROM sf_members WHERE id = ?').get(s.sf_member_id) : null;
   db.exec('BEGIN');
-  db.prepare('DELETE FROM serials WHERE id = ?').run(s.id);
-  db.prepare('UPDATE products SET stock = MAX(stock - 1, 0) WHERE id = ?').run(s.product_id);
-  db.exec('COMMIT');
-  res.json({ ok: true });
+  try {
+    db.prepare('DELETE FROM serials WHERE id = ?').run(s.id);
+    db.prepare('UPDATE products SET stock = MAX(stock - 1, 0) WHERE id = ?').run(s.product_id);
+    db.prepare('INSERT INTO stock_moves(product_id,type,qty,note,user_id,regency) VALUES(?,?,?,?,?,?)')
+      .run(s.product_id, 'keluar', -1, 'Hapus SN ' + s.sn, req.user.id, member ? member.regency : '');
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  res.json({ ok: true, deleted: 1 });
+});
+// Hapus SN terpilih (centang di Daftar SN): stok berkurang dan mutasi
+// keluar tercatat. SN terjual/keluar tidak bisa dihapus — pilihan yang
+// memuatnya ditolak seluruhnya. Admin Gudang hanya SN kabupaten tugasnya.
+app.post('/api/serials/delete-bulk', requireRole('admin', 'gudang'), (req, res) => {
+  if (!requireGudangRegency(req, res)) return;
+  const ids = [...new Set((Array.isArray(req.body.ids) ? req.body.ids : []).map(Number).filter(Boolean))];
+  if (!ids.length) return err(res, 400, 'Pilih SN yang akan dihapus dulu.');
+  const rows = ids.map((id) => db.prepare(
+    `SELECT s.*, m.regency sf_regency FROM serials s
+     LEFT JOIN sf_members m ON m.id = s.sf_member_id WHERE s.id = ?`).get(id));
+  if (rows.some((r) => !r)) return err(res, 404, 'Ada SN yang tidak ditemukan.');
+  if (req.user.role === 'gudang') {
+    const bad = rows.find((r) => !r.sf_member_id || regKey(r.sf_regency) !== regKey(req.user.regency));
+    if (bad) return err(res, 403, `SN ${bad.sn} bukan milik SF Kabupaten ${req.user.regency}.`);
+  }
+  const notAvailable = rows.find((r) => r.status !== 'available');
+  if (notAvailable) {
+    return err(res, 400, `SN ${notAvailable.sn} sudah ${notAvailable.status === 'sold' ? 'terjual' : 'keluar'}, tidak bisa dihapus.`);
+  }
+  db.exec('BEGIN');
+  try {
+    const groups = new Map(); // produk + kabupaten -> jumlah
+    for (const r of rows) {
+      db.prepare('DELETE FROM serials WHERE id = ?').run(r.id);
+      const key = r.product_id + '|' + (r.sf_regency || '');
+      groups.set(key, (groups.get(key) || 0) + 1);
+    }
+    for (const [key, n] of groups) {
+      const [productId, regency] = key.split('|');
+      db.prepare('UPDATE products SET stock = MAX(stock - ?, 0) WHERE id = ?').run(n, Number(productId));
+      db.prepare('INSERT INTO stock_moves(product_id,type,qty,note,user_id,regency) VALUES(?,?,?,?,?,?)')
+        .run(Number(productId), 'keluar', -n, `Hapus SN terpilih (${n} SN)`, req.user.id, regency);
+    }
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  res.json({ ok: true, deleted: rows.length });
 });
 app.post('/api/serials/reassign', requireRole('admin', 'gudang'), (req, res) => {
   if (!requireGudangRegency(req, res)) return;
-  const ids = Array.isArray(req.body.ids) ? req.body.ids.map(Number).filter(Boolean) : [];
+  let ids = Array.isArray(req.body.ids) ? req.body.ids.map(Number).filter(Boolean) : [];
   const target = req.body.sfMemberId ? Number(req.body.sfMemberId) : null;
-  if (!ids.length) return err(res, 400, 'Pilih SN yang akan dipindahkan.');
+  // Tanpa centang: pindah berlaku untuk semua SN tersedia hasil pilihan
+  // dropdown Daftar SN (filter Per SF / Per produk / Status / pencarian).
+  if (!ids.length && req.body.filter) {
+    const f = serialFilterOf(req.body.filter);
+    ids = serialScopeRows(req).rows
+      .filter((r) => r.status === 'available' && matchSerial(r, f))
+      .map((r) => r.id);
+  }
+  if (!ids.length) return err(res, 400, 'Tidak ada SN tersedia pada pilihan ini untuk dipindahkan.');
   if (req.user.role === 'gudang') {
     const targetMember = target ? db.prepare('SELECT * FROM sf_members WHERE id = ?').get(target) : null;
     if (!sfInRegency(targetMember, req.user.regency)) {

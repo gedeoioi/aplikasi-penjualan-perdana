@@ -874,8 +874,9 @@ async function viewStok() {
     </div>
     <h2>Daftar SN</h2>
     <div class="card">
-      <label>Cari SN / MSISDN</label><input id="s-sn-q" placeholder="Enter untuk cari">
-      <div id="s-sn-list"><p class="muted">Memuat…</p></div>
+      <p class="small muted">Pilih per SF atau per produk agar daftarnya ringkas; jumlah pada tiap pilihan mengikuti filter lain yang aktif.</p>
+      <div id="s-sn-controls"><p class="muted">Memuat…</p></div>
+      <div id="s-sn-list"></div>
     </div>
     <h2>Riwayat mutasi stok</h2>
     <div class="card">
@@ -954,39 +955,129 @@ async function viewStok() {
   };
   $app.querySelectorAll('[data-product-detail]').forEach((b) => b.addEventListener('click', () =>
     productDetail(b.dataset.productDetail).catch((e) => toast(e.message, true))));
-  const loadSerials = async (q = '') => {
-    const d = await api('/api/serials?regency=' + encodeURIComponent(stokRegency) + '&q=' + encodeURIComponent(q));
-    document.getElementById('s-sn-list').innerHTML = d.serials.map((s) => `<div class="list-item">
-      <input type="checkbox" class="sn-check" value="${s.id}" ${s.status === 'available' ? '' : 'disabled'} style="width:auto;margin:0">
+  // Daftar SN ringkas: dropdown Per SF / Per produk / Status + pencarian,
+  // 50 pertama (bisa tampilkan semua), pilih banyak untuk hapus/pindah.
+  const snFilter = { sf: '', productId: '', status: '', q: '' };
+  let snShowAll = false;
+  const snChecked = new Set();
+  const loadSerials = async () => {
+    const d = await api('/api/serials?regency=' + encodeURIComponent(stokRegency) +
+      '&sf=' + encodeURIComponent(snFilter.sf) +
+      '&productId=' + encodeURIComponent(snFilter.productId) +
+      '&status=' + encodeURIComponent(snFilter.status) +
+      '&q=' + encodeURIComponent(snFilter.q));
+    const sfLabel = snFilter.sf === 'kasir' ? 'stok kasir'
+      : snFilter.sf ? (d.sfOptions.find((o) => o.id === snFilter.sf)?.name || 'SF terpilih') : 'semua SF';
+    const productLabel = snFilter.productId
+      ? (d.productOptions.find((o) => o.id == snFilter.productId)?.name || 'produk terpilih') : 'semua produk';
+    document.getElementById('s-sn-controls').innerHTML = `
+      <div class="row">
+        <div><label>Per SF</label><select id="s-sn-sf">
+          <option value="">Semua SF</option>
+          ${d.sfOptions.map((o) => `<option value="${esc(o.id)}" ${o.id === snFilter.sf ? 'selected' : ''}>${esc(o.name)}${o.regency ? ' · ' + esc(o.regency) : ''} · ${num(o.count)} SN</option>`).join('')}
+        </select></div>
+        <div><label>Per produk</label><select id="s-sn-product">
+          <option value="">Semua produk</option>
+          ${d.productOptions.map((o) => `<option value="${o.id}" ${String(o.id) === snFilter.productId ? 'selected' : ''}>${esc(o.name)} · ${num(o.count)} SN</option>`).join('')}
+        </select></div>
+        <div><label>Status</label><select id="s-sn-status">
+          <option value="">Semua status · ${num(d.statusCounts.all)} SN</option>
+          <option value="available" ${snFilter.status === 'available' ? 'selected' : ''}>Tersedia · ${num(d.statusCounts.available)} SN</option>
+          <option value="sold" ${snFilter.status === 'sold' ? 'selected' : ''}>Terjual · ${num(d.statusCounts.sold)} SN</option>
+          <option value="out" ${snFilter.status === 'out' ? 'selected' : ''}>Keluar · ${num(d.statusCounts.out)} SN</option>
+        </select></div>
+      </div>
+      <div class="row">
+        <div><label>Cari SN / MSISDN</label><input id="s-sn-q" value="${esc(snFilter.q)}" placeholder="Enter untuk cari"></div>
+        <button class="ghost shrink" id="s-sn-search" style="align-self:flex-end;margin-bottom:12px">Cari</button>
+        <button class="ghost shrink" id="s-sn-reset" style="align-self:flex-end;margin-bottom:12px">Reset pilihan</button>
+      </div>
+      <p class="small muted">${num(d.total)} SN · ${esc(sfLabel)} · ${esc(productLabel)} · ${num(d.availableTotal)} tersedia</p>`;
+    const shown = snShowAll ? d.serials : d.serials.slice(0, 50);
+    document.getElementById('s-sn-list').innerHTML = `
+      <label class="small"><input type="checkbox" id="s-sn-all" style="width:auto"> Pilih semua yang tampil (tersedia)</label>
+      ${shown.map((s) => `<div class="list-item">
+      <input type="checkbox" class="sn-check" value="${s.id}" ${s.status === 'available' ? '' : 'disabled'} ${snChecked.has(s.id) ? 'checked' : ''} style="width:auto;margin:0">
       <div class="grow"><b>${esc(s.sn)}</b>${s.msisdn ? ' · ' + esc(s.msisdn) : ''}<br>
-      <span class="small muted">${esc(s.product_name)} · ${esc(s.sf_name || 'stok kasir')} · Masuk ${fmtWita(s.created_at)}</span>
+      <span class="small muted">${esc(s.product_name)} · ${esc(s.sf_name || 'stok kasir')}${s.sf_regency ? ' · ' + esc(s.sf_regency) : ''} · Masuk ${fmtWita(s.created_at)}${s.status === 'sold' && s.sold_at ? ' · Terjual ' + fmtWita(s.sold_at) + (s.outlet_name ? ' di ' + esc(s.outlet_name) : '') : ''}</span>
       <span class="badge ${s.status === 'available' ? 'green' : s.status === 'sold' ? 'red' : 'amber'}">${s.status === 'available' ? 'tersedia' : s.status === 'sold' ? 'terjual' : 'keluar'}</span></div>
       ${s.status === 'available' ? `<button class="danger small shrink" data-sn-del="${s.id}">Hapus</button>` : ''}
-    </div>`).join('') + `
+    </div>`).join('') || '<p class="muted">Tidak ada SN pada pilihan ini.</p>'}
+      ${!snShowAll && d.total > shown.length ? `<button class="ghost" id="s-sn-showall">Tampilkan semua ${num(d.total)} SN</button>` : ''}
       <div class="row" style="margin-top:12px">
-        <div><label>Pindahkan SN terpilih ke</label><select id="s-sn-target">
-          <option value="">Stok kasir</option>
-          ${usersData.sfMembers.map((m) => `<option value="${m.id}">${esc(m.name)}</option>`).join('')}
+        <button class="danger shrink" id="s-sn-del-bulk" style="align-self:flex-end;margin-bottom:12px">Hapus terpilih (<span id="s-sn-checked-count">${snChecked.size}</span>)</button>
+        <div><label>Pindahkan ke SF / stok kasir lain</label><select id="s-sn-target">
+          ${isAdmin ? '<option value="">Stok kasir</option>' : '<option value="">— Pilih SF —</option>'}
+          ${usersData.sfMembers.map((m) => `<option value="${m.id}">${esc(m.name)}${m.regency ? ' · ' + esc(m.regency) : ''}</option>`).join('')}
         </select></div>
         <button class="ghost shrink" id="s-sn-move" style="align-self:flex-end;margin-bottom:12px">Pindahkan</button>
-      </div>`;
+      </div>
+      <p class="small muted">Tanpa centang, Pindahkan berlaku untuk semua SN tersedia hasil pilihan di atas (${num(d.availableTotal)} SN).</p>`;
+    const refilter = (patch) => {
+      Object.assign(snFilter, patch);
+      snShowAll = false;
+      snChecked.clear();
+      loadSerials().catch((e) => toast(e.message, true));
+    };
+    document.getElementById('s-sn-sf').addEventListener('change', (e) => refilter({ sf: e.target.value }));
+    document.getElementById('s-sn-product').addEventListener('change', (e) => refilter({ productId: e.target.value }));
+    document.getElementById('s-sn-status').addEventListener('change', (e) => refilter({ status: e.target.value }));
+    document.getElementById('s-sn-search').addEventListener('click', () =>
+      refilter({ q: document.getElementById('s-sn-q').value }));
+    document.getElementById('s-sn-q').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') refilter({ q: e.target.value });
+    });
+    document.getElementById('s-sn-reset').addEventListener('click', () =>
+      refilter({ sf: '', productId: '', status: '', q: '' }));
+    document.getElementById('s-sn-showall')?.addEventListener('click', () => {
+      snShowAll = true;
+      loadSerials().catch((e) => toast(e.message, true));
+    });
+    const syncCheckedCount = () => {
+      document.getElementById('s-sn-checked-count').textContent = snChecked.size;
+    };
+    document.querySelectorAll('.sn-check').forEach((i) => i.addEventListener('change', () => {
+      if (i.checked) snChecked.add(Number(i.value)); else snChecked.delete(Number(i.value));
+      syncCheckedCount();
+    }));
+    document.getElementById('s-sn-all').addEventListener('change', (e) => {
+      document.querySelectorAll('.sn-check:not(:disabled)').forEach((i) => {
+        i.checked = e.target.checked;
+        if (i.checked) snChecked.add(Number(i.value)); else snChecked.delete(Number(i.value));
+      });
+      syncCheckedCount();
+    });
     document.querySelectorAll('[data-sn-del]').forEach((b) => b.addEventListener('click', async () => {
       if (!confirm('Hapus SN ini? Stok berkurang satu.')) return;
       await api('/api/serials/' + b.dataset.snDel, { method: 'DELETE' });
       viewStok();
     }));
+    document.getElementById('s-sn-del-bulk').addEventListener('click', async () => {
+      const ids = [...snChecked];
+      if (!ids.length) return toast('Centang SN yang akan dihapus dulu.', true);
+      if (!confirm(`Hapus ${ids.length} SN terpilih? Stok berkurang dan mutasi tercatat.`)) return;
+      try {
+        const r = await api('/api/serials/delete-bulk', { method: 'POST', body: { ids } });
+        toast(`${num(r.deleted)} SN terhapus.`);
+        viewStok();
+      } catch (err) { toast(err.message, true); }
+    });
     document.getElementById('s-sn-move').addEventListener('click', async () => {
-      const ids = [...document.querySelectorAll('.sn-check:checked')].map((i) => Number(i.value));
-      if (!ids.length) return toast('Pilih SN dulu.', true);
-      const r = await api('/api/serials/reassign', { method: 'POST', body: {
-        ids, sfMemberId: document.getElementById('s-sn-target').value || null,
-      } });
-      toast(`${num(r.moved)} SN dipindahkan.`);
-      viewStok();
+      const ids = [...snChecked];
+      const target = document.getElementById('s-sn-target').value;
+      if (!isAdmin && !target) return toast('Pilih SF tujuan dulu.', true);
+      if (!ids.length && !confirm(`Pindahkan semua ${num(d.availableTotal)} SN tersedia hasil pilihan ini?`)) return;
+      try {
+        const r = await api('/api/serials/reassign', { method: 'POST', body: {
+          ids, filter: ids.length ? undefined : { ...snFilter },
+          sfMemberId: target || null, regency: stokRegency,
+        } });
+        toast(`${num(r.moved)} SN dipindahkan.`);
+        viewStok();
+      } catch (err) { toast(err.message, true); }
     });
   };
-  loadSerials();
-  document.getElementById('s-sn-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadSerials(e.target.value); });
+  loadSerials().catch((e) => toast(e.message, true));
 
   const productForm = (p = {}) => {
     const box = modal(`<h3 style="margin-top:0">${p.id ? 'Ubah' : 'Tambah'} produk</h3>
