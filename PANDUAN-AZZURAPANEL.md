@@ -79,6 +79,11 @@ WiFi, tampil juga nama dan sandi hotspot darurat (panel bisa dibuka di
      otomatis jadi anggota SF.
    - Menu **Pengguna**: buat akun kasir (wajib kabupaten tugas, satu kasir
      aktif per kabupaten) dan akun SF sesuai nama SF.
+   - (Opsional) **Captcha Cloudflare Turnstile** di form login: buat widget
+     di dashboard Cloudflare → Turnstile → Add widget (mode Managed, isi
+     domain aplikasi), lalu tempel Site Key & Secret Key di menu
+     **Pengguna → Captcha Cloudflare**. Selama belum diisi login seperti biasa;
+     setelah mengaktifkan, coba keluar lalu masuk lagi.
 
 ## 6. Buka akses dari luar rumah (untuk tim SF)
 
@@ -142,6 +147,10 @@ ikut terhapus saat update kode.
   belum aktif/terhubung (langkah 6).
 - **Lupa password admin aplikasi**: tidak ada tombol reset mandiri; jaga
   password admin baik-baik dan backup database sebelum utak-atik.
+- **Terkunci captcha / key Turnstile salah**: isi `TURNSTILE_DISABLED=1`
+  pada environment aplikasi di panel (atau file `.env`), restart aplikasi,
+  login, perbaiki/nonaktifkan key di menu Pengguna → Captcha Cloudflare,
+  lalu hapus baris itu dan restart lagi.
 
 ## Catatan teknis
 
@@ -151,3 +160,5 @@ ikut terhapus saat update kode.
   file yang sama bisa dibuka kedua runtime.
 - Tidak ada build step dan tidak ada font/library eksternal yang dimuat
   dari internet saat aplikasi dibuka, jadi ringan di STB dan HP tim.
+  Satu-satunya pengecualian: script captcha Cloudflare Turnstile di form
+  login, hanya bila captcha diaktifkan admin.

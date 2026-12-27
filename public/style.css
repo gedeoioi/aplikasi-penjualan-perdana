@@ -90,13 +90,23 @@ td.num,th.num{text-align:right}
 .warn{color:var(--amber)} .ok-text{color:var(--green)}
 details{margin:10px 0}
 summary{cursor:pointer;color:var(--muted);font-size:14px;padding:6px 0}
-/* Accordion menu Stok: tertutup default, judul + ringkasan + tombol Detail */
-.acc-head{display:flex;align-items:center;gap:10px;cursor:pointer;margin:22px 0 10px}
-.acc-head.sub{margin:16px 0 8px}
-.acc-head .grow{flex:1;min-width:0}
-.acc-head h2,.acc-head h3{margin:0}
-.acc-summary{margin:2px 0 0}
-.acc-body[hidden]{display:none}
+/* Sidebar menu Stok: HP grid menu 2 kolom di atas isi, layar lebar menu
+   di kiri + isi di area utama. */
+.stok-layout{display:block}
+.stok-sidebar{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px}
+.stok-sidebar button{text-align:left;background:var(--surface);border:1px solid var(--border);padding:12px 14px}
+.stok-sidebar button.active{border-color:var(--red);background:var(--red-soft)}
+.stok-nav-title{display:block;font-weight:700;font-size:15px}
+.stok-nav-summary{display:block;color:var(--muted);font-size:12px;margin-top:2px}
+.stok-main{min-width:0}
+.stok-main section[hidden],.stok-main [data-sn-panel][hidden]{display:none}
+.subtabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+.subtabs button{flex:1 1 auto;background:var(--surface);border:1px solid var(--border);color:var(--muted);padding:10px 12px;font-size:14px}
+.subtabs button.active{background:var(--red);border-color:var(--red);color:#fff}
+@media(min-width:860px){
+  .stok-layout{display:grid;grid-template-columns:230px 1fr;gap:18px;align-items:start}
+  .stok-sidebar{grid-template-columns:1fr;position:sticky;top:16px;margin-bottom:0}
+}
 .modal-back{position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:40;display:flex;align-items:flex-end;justify-content:center}
 .modal{background:var(--surface);border-radius:18px 18px 0 0;padding:20px;width:100%;max-width:640px;max-height:92vh;overflow:auto}
 @media(min-width:720px){.modal-back{align-items:center}.modal{border-radius:18px}}

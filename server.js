@@ -94,6 +94,8 @@ CREATE TABLE IF NOT EXISTS serials (
   sf_member_id INTEGER REFERENCES sf_members(id),
   status TEXT NOT NULL DEFAULT 'available' CHECK (status IN ('available','sold','out')),
   sale_id INTEGER REFERENCES sales(id), created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS stock_moves (
   id INTEGER PRIMARY KEY AUTOINCREMENT, product_id INTEGER NOT NULL REFERENCES products(id),
   type TEXT NOT NULL, qty INTEGER NOT NULL, note TEXT NOT NULL DEFAULT '',
@@ -354,15 +356,54 @@ function normalizeMsisdn(v) {
 const validSn = (sn) => /^\d{8,25}$/.test(sn);
 const validMsisdn = (m) => /^0\d{9,14}$/.test(m);
 
+// ---------- Captcha Cloudflare Turnstile (form login) ----------
+// Key diatur admin di menu Pengguna (tersimpan di app_settings) atau lewat
+// .env TURNSTILE_SITE_KEY/TURNSTILE_SECRET_KEY (env didahulukan). Selama
+// key belum lengkap captcha nonaktif dan login jalan seperti biasa.
+// Jalan pulih bila key salah/terkunci: isi TURNSTILE_DISABLED=1 di .env
+// lalu restart aplikasi, login, perbaiki/nonaktifkan key, hapus baris itu.
+const turnstileDisabledByEnv = () => /^(1|true|yes)$/i.test(clean(process.env.TURNSTILE_DISABLED));
+function getSetting(key) {
+  const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key);
+  return row ? row.value : '';
+}
+function setSetting(key, value) {
+  db.prepare('INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .run(key, value);
+}
+function turnstileConfig() {
+  const envSite = clean(process.env.TURNSTILE_SITE_KEY), envSecret = clean(process.env.TURNSTILE_SECRET_KEY);
+  const siteKey = envSite || getSetting('turnstile_site_key');
+  const secretKey = envSecret || getSetting('turnstile_secret_key');
+  return {
+    siteKey, secretKey,
+    source: envSite || envSecret ? 'env' : 'database',
+    disabledByEnv: turnstileDisabledByEnv(),
+    enabled: !turnstileDisabledByEnv() && !!siteKey && !!secretKey,
+  };
+}
+async function turnstileSiteverify(secretKey, token, remoteIp) {
+  const body = new URLSearchParams({ secret: secretKey, response: token || '' });
+  if (remoteIp) body.set('remoteip', remoteIp);
+  const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+    method: 'POST', body, signal: AbortSignal.timeout(8000),
+  });
+  return res.json();
+}
+
 // ---------- Auth (tanpa login hanya form login) ----------
 app.get('/api/bootstrap', (req, res) => {
   const userCount = db.prepare('SELECT COUNT(*) c FROM users').get().c;
   const user = currentUser(req);
   // Tanpa login tidak ada data produk/stok/penjualan yang dikirim:
   // hanya status perlu-setup dan user sesi (bila sudah login).
+  const ts = turnstileConfig();
   res.json({
     ok: true, needsSetup: userCount === 0,
     user: user ? publicUser(user) : null,
+    // Site Key memang publik (tampil di form login); Secret Key tidak
+    // pernah dikirim ke browser.
+    turnstile: { enabled: ts.enabled, siteKey: ts.enabled ? ts.siteKey : '' },
   });
 });
 app.post('/api/setup-admin', (req, res) => {
@@ -375,7 +416,20 @@ app.post('/api/setup-admin', (req, res) => {
   const token = startSession(res, Number(info.lastInsertRowid));
   res.json({ ok: true, token, user: publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(Number(info.lastInsertRowid))) });
 });
-app.post('/api/login', (req, res) => {
+app.post('/api/login', async (req, res) => {
+  // Captcha diverifikasi sebelum username/password diperiksa.
+  const ts = turnstileConfig();
+  if (ts.enabled) {
+    const tokenCaptcha = clean(req.body.turnstileToken);
+    if (!tokenCaptcha) return err(res, 400, 'Selesaikan captcha Cloudflare dulu, lalu masuk lagi.');
+    let hasil;
+    try {
+      hasil = await turnstileSiteverify(ts.secretKey, tokenCaptcha, req.ip);
+    } catch (_) {
+      return err(res, 503, 'Captcha Cloudflare tidak terjangkau dari server. Coba lagi; bila tetap gagal, admin dapat menonaktifkan sementara lewat TURNSTILE_DISABLED=1 di .env.');
+    }
+    if (!hasil || hasil.success !== true) return err(res, 400, 'Captcha Cloudflare tidak valid. Selesaikan captcha lalu masuk lagi.');
+  }
   const username = clean(req.body.username), password = String(req.body.password || '');
   const user = db.prepare('SELECT * FROM users WHERE lower(username) = lower(?)').get(username);
   if (!user || !user.active) return err(res, 401, 'Username atau password salah.');
@@ -408,6 +462,48 @@ app.post('/api/change-password', requireRole(), (req, res) => {
   db.prepare('DELETE FROM sessions WHERE user_id = ?').run(req.user.id);
   const token = startSession(res, req.user.id);
   res.json({ ok: true, token });
+});
+// Pengaturan captcha Turnstile (admin). Secret Key tidak pernah dikirim
+// kembali ke browser; hanya status tersimpan/tidak.
+app.get('/api/turnstile', requireRole('admin'), (req, res) => {
+  const ts = turnstileConfig();
+  res.json({
+    ok: true, enabled: ts.enabled, siteKey: ts.siteKey,
+    hasSecret: !!ts.secretKey, source: ts.source, disabledByEnv: ts.disabledByEnv,
+  });
+});
+app.post('/api/turnstile', requireRole('admin'), async (req, res) => {
+  if (turnstileDisabledByEnv()) {
+    return err(res, 400, 'Captcha sedang dinonaktifkan lewat TURNSTILE_DISABLED=1 di .env. Hapus baris itu dan restart aplikasi untuk mengatur key di sini.');
+  }
+  if (clean(process.env.TURNSTILE_SITE_KEY) || clean(process.env.TURNSTILE_SECRET_KEY)) {
+    return err(res, 400, 'Key Turnstile diatur lewat .env (TURNSTILE_SITE_KEY/TURNSTILE_SECRET_KEY), ubah di sana lalu restart aplikasi.');
+  }
+  const siteKey = clean(req.body.siteKey);
+  let secretKey = clean(req.body.secretKey);
+  if (req.body.disable || (!siteKey && !secretKey)) {
+    setSetting('turnstile_site_key', '');
+    setSetting('turnstile_secret_key', '');
+    return res.json({ ok: true, enabled: false, message: 'Captcha Cloudflare dinonaktifkan. Login kembali seperti biasa.' });
+  }
+  if (!siteKey) return err(res, 400, 'Site Key wajib diisi.');
+  if (!secretKey) secretKey = getSetting('turnstile_secret_key');
+  if (!secretKey) return err(res, 400, 'Secret Key wajib diisi.');
+  // Tes Secret Key ke Cloudflare sebelum disimpan: token uji memang gagal,
+  // tetapi Secret Key yang salah ditandai invalid-input-secret.
+  let warning = '';
+  try {
+    const hasil = await turnstileSiteverify(secretKey, 'token-uji-pengaturan', req.ip);
+    const codes = (hasil && hasil['error-codes']) || [];
+    if (codes.includes('invalid-input-secret')) {
+      return err(res, 400, 'Secret Key ditolak Cloudflare (invalid-input-secret). Periksa lagi Secret Key dari dashboard Turnstile; key tidak disimpan.');
+    }
+  } catch (_) {
+    warning = 'Server tidak bisa mengetes key ke Cloudflare saat ini; key tetap disimpan. Segera coba keluar lalu masuk lagi untuk memastikan captcha bekerja.';
+  }
+  setSetting('turnstile_site_key', siteKey);
+  setSetting('turnstile_secret_key', secretKey);
+  res.json({ ok: true, enabled: true, warning, message: 'Captcha Cloudflare aktif di form login. Coba keluar lalu masuk lagi untuk memastikan.' });
 });
 // ---------- Beranda (admin) ----------
 app.get('/api/dashboard', requireRole('admin'), (req, res) => {

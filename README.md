@@ -127,6 +127,13 @@ Ikuti petunjuknya (pilih redirect HTTP → HTTPS). Sertifikat diperpanjang otoma
    outlet/anggota SF); kabupaten yang sudah dipegang user aktif lain dengan role sama
    ditandai dan tidak bisa dipilih. Bagikan domain aplikasi ke tim;
    mereka login dari form login yang tampil saat website dibuka.
+6. (Opsional, disarankan) **Captcha Cloudflare Turnstile** di form login:
+   buat widget di dashboard Cloudflare → Turnstile → Add widget (mode Managed,
+   isi domain aplikasi ini), lalu tempel **Site Key** & **Secret Key** di menu
+   **Pengguna → Captcha Cloudflare**. Server memverifikasi captcha sebelum
+   memeriksa username/password; Secret Key tidak pernah dikirim ke browser.
+   Selama key belum diisi login berjalan seperti biasa. Setelah mengaktifkan,
+   coba keluar lalu masuk lagi untuk memastikan captcha bekerja.
 
 ## 9. Backup database
 
@@ -187,6 +194,10 @@ Setelah semua beres dan tim sudah memakai domain VPS, aplikasi lama bisa ditingg
 - **Port bentrok**: ganti `PORT` di `.env`, sesuaikan `proxy_pass` di Nginx, restart keduanya.
 - **Upload SN ditolak "tidak terbaca"**: SN berubah jadi notasi ilmiah di Excel —
   format kolom SN/MSISDN sebagai Text, atau pakai contoh format dari menu Stok.
+- **Terkunci captcha / key Turnstile salah**: isi `TURNSTILE_DISABLED=1` di `.env`,
+  restart aplikasi (`sudo systemctl restart aplikasi-perdana`), login, perbaiki atau
+  nonaktifkan key di menu Pengguna → Captcha Cloudflare, lalu hapus baris itu dari
+  `.env` dan restart lagi.
 - **Lupa password admin**: tidak ada reset lewat email. Buat password baru langsung di database
   hanya bila Anda paham risikonya, atau restore dari backup sebelum password diganti.
   Jaga password admin baik-baik dan buat akun admin cadangan.

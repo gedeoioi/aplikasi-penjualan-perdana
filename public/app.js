@@ -3,7 +3,7 @@
 const $app = document.getElementById('app');
 const $tabbar = document.getElementById('tabbar');
 const $toast = document.getElementById('toast');
-let state = { user: null, needsSetup: false, tab: 'login' };
+let state = { user: null, needsSetup: false, tab: 'login', turnstile: { enabled: false, siteKey: '' } };
 let token = localStorage.getItem('token') || '';
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -153,6 +153,7 @@ async function boot() {
   const data = await api('/api/bootstrap');
   state.needsSetup = data.needsSetup;
   state.user = data.user;
+  state.turnstile = data.turnstile || { enabled: false, siteKey: '' };
   if (data.needsSetup) return go('setup');
   if (state.user) {
     const first = (TABS[state.user.role] || [['login']])[0][0];
@@ -186,24 +187,61 @@ function viewSetup() {
     } catch (e) { toast(e.message, true); }
   });
 }
+let turnstileToken = '';
+let turnstileWidgetId = null;
+function renderTurnstile() {
+  const box = document.getElementById('turnstile-box');
+  if (!box || !state.turnstile.enabled) return;
+  const draw = () => {
+    if (!window.turnstile || !document.getElementById('turnstile-box')) return;
+    turnstileToken = '';
+    turnstileWidgetId = window.turnstile.render('#turnstile-box', {
+      sitekey: state.turnstile.siteKey,
+      callback: (t) => { turnstileToken = t; },
+      'expired-callback': () => { turnstileToken = ''; },
+      'error-callback': () => { turnstileToken = ''; },
+    });
+  };
+  if (window.turnstile) return draw();
+  const script = document.createElement('script');
+  script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+  script.async = true;
+  script.onload = draw;
+  script.onerror = () => { box.innerHTML = '<p class="small warn">Captcha Cloudflare gagal dimuat. Periksa koneksi internet lalu muat ulang halaman.</p>'; };
+  document.head.appendChild(script);
+}
 function viewLogin() {
   $tabbar.hidden = true;
+  turnstileToken = '';
   $app.innerHTML = `<header class="top"><div><h1>Aplikasi Perdana & Voucher</h1>
     <div class="sub">Masuk sebagai tim untuk membuka menu.</div></div></header>
     <div class="card">
       <label>Username</label><input id="f-username" autocomplete="username">
       <label>Password</label><input id="f-password" type="password" autocomplete="current-password">
+      ${state.turnstile.enabled
+        ? '<div id="turnstile-box" style="margin:4px 0 12px"></div>'
+        : '<p class="small muted">Captcha Cloudflare belum aktif. Admin dapat mengaktifkannya di menu Pengguna → Captcha Cloudflare setelah membuat widget Turnstile di dashboard Cloudflare.</p>'}
       <button class="primary block" id="btn-do-login">Masuk</button>
     </div>`;
+  renderTurnstile();
   const submit = async () => {
     try {
+      if (state.turnstile.enabled && !turnstileToken) {
+        return toast('Selesaikan captcha Cloudflare dulu, lalu masuk lagi.', true);
+      }
       const data = await api('/api/login', { method: 'POST', body: {
+        turnstileToken,
         username: document.getElementById('f-username').value,
         password: document.getElementById('f-password').value,
       } });
       token = data.token; localStorage.setItem('token', token); state.user = data.user;
       go((TABS[data.user.role] || [['login']])[0][0]);
-    } catch (e) { toast(e.message, true); }
+    } catch (e) {
+      toast(e.message, true);
+      // Token captcha sekali pakai: reset widget untuk percobaan berikutnya.
+      turnstileToken = '';
+      if (window.turnstile && turnstileWidgetId !== null) window.turnstile.reset(turnstileWidgetId);
+    }
   };
   document.getElementById('btn-do-login').addEventListener('click', submit);
   document.getElementById('f-password').addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
@@ -713,11 +751,11 @@ async function viewTimSf() {
 // ---------- Stok (admin & Admin Gudang): produk, database harga, SN ----------
 let stokRegency = '';
 let moveFilter = { from: '', to: '', type: '' };
-// Bagian menu Stok tertutup secara default; yang terlihat hanya judul,
-// ringkasan singkat, dan tombol Detail. Klik judul membuka isi lengkap,
-// klik lagi menutup. Pilihan terbuka diingat selama sesi agar render ulang
-// setelah aksi (simpan/hapus/upload) tidak menutup bagian yang sedang dipakai.
-const stokOpen = {};
+// Menu Stok model sidebar: daftar menu di kiri (HP: grid menu di atas),
+// isi bagian terpilih langsung tampil di area utama. Pilihan diingat
+// selama sesi agar render ulang setelah aksi tidak berpindah bagian.
+let stokSection = 'produk';
+let stokSnTab = 'upload';
 async function viewStok() {
   const data = await api('/api/products?regency=' + encodeURIComponent(stokRegency) +
     '&moveFrom=' + encodeURIComponent(moveFilter.from) +
@@ -734,18 +772,20 @@ async function viewStok() {
   }
   const totalAvail = Object.values(availCount).reduce((a, b) => a + b, 0);
   const snSum = data.serialSummary || { total: totalAvail, available: totalAvail, sold: 0, out: 0 };
-  // Kepala accordion: judul + ringkasan + tombol Detail/Tutup.
-  const accHead = (id, title, summary, sub = false) => `
-    <div class="acc-head${sub ? ' sub' : ''}" data-acc="${id}" role="button" tabindex="0"
-      aria-expanded="${!!stokOpen[id]}" title="Klik untuk ${stokOpen[id] ? 'menutup' : 'membuka'}">
-      <div class="grow"><${sub ? 'h3' : 'h2'}>${title}</${sub ? 'h3' : 'h2'}>
-      <p class="small muted acc-summary">${summary}</p></div>
-      <button class="ghost small shrink" type="button">${stokOpen[id] ? 'Tutup' : 'Detail'}</button>
-    </div>
-    <div class="acc-body" data-acc-body="${id}"${stokOpen[id] ? '' : ' hidden'}>`;
+  const sideBtn = (id, title, summary) => `<button type="button" data-stok-section="${id}" class="${stokSection === id ? 'active' : ''}"><span class="stok-nav-title">${title}</span><span class="stok-nav-summary">${summary}</span></button>`;
+  const panelHidden = (id) => stokSection === id ? '' : ' hidden';
+  const snPanelHidden = (id) => stokSnTab === id ? '' : ' hidden';
   $app.innerHTML = headerHtml('Stok') + `
-    ${accHead('produk', `Produk & stok${data.regency ? ' · ' + esc(data.regency) : ''}`,
-      `${num(data.products.length)} produk · ${num(totalAvail)} SN tersedia`)}
+  <div class="stok-layout">
+    <nav class="stok-sidebar" aria-label="Menu Stok">
+      ${sideBtn('produk', '📦 Produk & stok', `${num(data.products.length)} produk · ${num(totalAvail)} SN tersedia`)}
+      ${sideBtn('harga', '🏷️ Database Harga', `${num(data.prices.length)} harga produk terdaftar`)}
+      ${sideBtn('sn', '🔢 Nomor Serial (SN)', `${num(snSum.total)} SN · ${num(snSum.available)} tersedia · ${num(snSum.sold)} terjual`)}
+      ${sideBtn('mutasi', '🔁 Riwayat mutasi stok', `${num((data.moves || []).length)} mutasi ditampilkan`)}
+    </nav>
+    <div class="stok-main">
+    <section data-stok-panel="produk"${panelHidden('produk')}>
+    <h2 style="margin-top:0">Produk & stok${data.regency ? ' · ' + esc(data.regency) : ''}</h2>
     <div class="card">
       ${isAdmin ? `<label>Lihat seperti Admin Gudang kabupaten</label><select id="s-regency">
           <option value="">Semua kabupaten</option>
@@ -769,8 +809,9 @@ async function viewStok() {
       <button class="danger small shrink" data-product-del="${p.id}">Hapus</button></div>`).join('') || '<p class="muted">Belum ada produk. Upload SN dari file akan membuat produk otomatis.</p>'}
       </div>
     </div>
-    </div>
-    ${accHead('harga', 'Database Harga', `${num(data.prices.length)} harga produk terdaftar`)}
+    </section>
+    <section data-stok-panel="harga"${panelHidden('harga')}>
+    <h2 style="margin-top:0">Database Harga</h2>
     <div class="card">
       <p class="small muted">Harga jual & modal per nama produk. Setiap upload SN, harga produk otomatis mengikuti database ini sesuai nama produknya.</p>
       <div class="row">
@@ -789,11 +830,15 @@ async function viewStok() {
       <button class="danger small shrink" data-price-del="${r.id}">Hapus</button></div>`).join('') || '<p class="muted">Database harga masih kosong.</p>'}
       </div>
     </div>
+    </section>
+    <section data-stok-panel="sn"${panelHidden('sn')}>
+    <h2 style="margin-top:0">Nomor Serial (SN)</h2>
+    <div class="subtabs" role="tablist" aria-label="Menu Nomor Serial">
+      <button type="button" data-sn-tab="upload" class="${stokSnTab === 'upload' ? 'active' : ''}">Upload SN per produk & SF</button>
+      <button type="button" data-sn-tab="file" class="${stokSnTab === 'file' ? 'active' : ''}">Upload file lengkap</button>
+      <button type="button" data-sn-tab="list" class="${stokSnTab === 'list' ? 'active' : ''}">Daftar SN</button>
     </div>
-    ${accHead('sn', 'Nomor Serial (SN)',
-      `${num(snSum.total)} SN · ${num(snSum.available)} tersedia · ${num(snSum.sold)} terjual`)}
-    ${accHead('sn-upload', 'Upload SN per produk & SF',
-      'Pilih produk & SF, lalu upload SN + MSISDN saja', true)}
+    <div data-sn-panel="upload"${snPanelHidden('upload')}>
     <div class="card">
       <p class="small muted">Cara paling gampang: <b>1)</b> pilih produk, <b>2)</b> pilih SF,
       <b>3)</b> upload file atau tempel daftar <b>SN + MSISDN</b> saja. SN otomatis tercatat sebagai
@@ -817,8 +862,7 @@ async function viewStok() {
       </div>
     </div>
     </div>
-    ${accHead('sn-file', 'Upload SN dari file lengkap',
-      'Format Nama Produk | SN | MSISDN | Nama SF', true)}
+    <div data-sn-panel="file"${snPanelHidden('file')}>
     <div class="card">
       <p class="small muted">Format kolom <b>Nama Produk | SN | MSISDN | Nama SF</b>. MSISDN diisi untuk perdana, kosongkan untuk voucher.
       Nama SF kosong = stok kasir. Nama produk mengikuti file; produk baru dibuat otomatis dan harganya dari Database Harga.
@@ -835,44 +879,40 @@ async function viewStok() {
       <div id="s-sn-preview"></div>
     </div>
     </div>
-    ${accHead('sn-list', 'Daftar SN',
-      `${num(snSum.total)} SN · ${num(snSum.available)} tersedia`, true)}
+    <div data-sn-panel="list"${snPanelHidden('list')}>
     <div class="card">
       <p class="small muted">Pilih per SF atau per produk agar daftarnya ringkas; jumlah pada tiap pilihan mengikuti filter lain yang aktif.</p>
       <div id="s-sn-controls"><p class="muted">Memuat…</p></div>
       <div id="s-sn-list"></div>
     </div>
     </div>
-    </div>
-    ${accHead('mutasi', 'Riwayat mutasi stok',
-      `${num((data.moves || []).length)} mutasi ditampilkan${data.regency ? ' · ' + esc(data.regency) : ''}`)}
+    </section>
+    <section data-stok-panel="mutasi"${panelHidden('mutasi')}>
+    <h2 style="margin-top:0">Riwayat mutasi stok${data.regency ? ' · ' + esc(data.regency) : ''}</h2>
     <div class="card">
       <p class="small muted">Tracking stok masuk & keluar${data.regency ? ' kabupaten ' + esc(data.regency) : ''}:
       upload SN, mutasi manual, opname, penjualan, dan retur — lengkap tanggal dan jam WITA.</p>
       ${moveFilterHtml('mv', moveFilter)}
       ${moveRowsHtml(data.moves || [], true)}
     </div>
-    </div>`;
+    </section>
+    </div>
+  </div>`;
   bindHeader();
-  // Accordion menu Stok: klik judul (atau tombol Detail/Tutup) membuka dan
-  // menutup isi bagian; sub-bagian SN berada di dalam isi Nomor Serial.
-  $app.querySelectorAll('[data-acc]').forEach((head) => {
-    const toggle = () => {
-      const id = head.dataset.acc;
-      stokOpen[id] = !stokOpen[id];
-      head.setAttribute('aria-expanded', String(!!stokOpen[id]));
-      head.title = 'Klik untuk ' + (stokOpen[id] ? 'menutup' : 'membuka');
-      head.querySelector('button').textContent = stokOpen[id] ? 'Tutup' : 'Detail';
-      const body = $app.querySelector(`[data-acc-body="${id}"]`);
-      if (body) body.hidden = !stokOpen[id];
-    };
-    head.addEventListener('click', toggle);
-    head.addEventListener('keydown', (e) => {
-      // Tombol Detail/Tutup sudah memicu klik sendiri; jangan dobel.
-      if (e.target.closest('button')) return;
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
-    });
-  });
+  // Sidebar menu Stok + sub-menu tab Nomor Serial: klik menu menampilkan
+  // isinya di area utama (satu bagian tampil pada satu waktu).
+  $app.querySelectorAll('[data-stok-section]').forEach((b) => b.addEventListener('click', () => {
+    stokSection = b.dataset.stokSection;
+    $app.querySelectorAll('[data-stok-section]').forEach((x) =>
+      x.classList.toggle('active', x.dataset.stokSection === stokSection));
+    $app.querySelectorAll('[data-stok-panel]').forEach((p) => { p.hidden = p.dataset.stokPanel !== stokSection; });
+  }));
+  $app.querySelectorAll('[data-sn-tab]').forEach((b) => b.addEventListener('click', () => {
+    stokSnTab = b.dataset.snTab;
+    $app.querySelectorAll('[data-sn-tab]').forEach((x) =>
+      x.classList.toggle('active', x.dataset.snTab === stokSnTab));
+    $app.querySelectorAll('[data-sn-panel]').forEach((p) => { p.hidden = p.dataset.snPanel !== stokSnTab; });
+  }));
   document.getElementById('s-regency')?.addEventListener('change', (e) => { stokRegency = e.target.value; viewStok(); });
   document.getElementById('mv-apply')?.addEventListener('click', () => {
     moveFilter = {
@@ -1251,6 +1291,7 @@ async function viewStok() {
 // ---------- Pengguna (admin) ----------
 async function viewPengguna() {
   const data = await api('/api/users');
+  const ts = await api('/api/turnstile').catch(() => null);
   $app.innerHTML = headerHtml('Pengguna') + `
     <h2>Akun tim</h2>
     <div class="card">
@@ -1268,8 +1309,46 @@ async function viewPengguna() {
       <button class="ghost small shrink" data-user-edit="${u.id}">Ubah</button>
       <button class="danger small shrink" data-user-del="${u.id}">Hapus</button></div>`).join('')}
       </div>
+    </div>
+    <h2>Captcha Cloudflare (Turnstile)</h2>
+    <div class="card">
+      <p class="small muted">Captcha di form login untuk menahan bot coba-coba masuk. Buat widget di
+      dashboard Cloudflare → Turnstile → Add widget (mode Managed, isi domain website ini),
+      lalu tempel Site Key & Secret Key-nya di sini. Secret Key tidak pernah dikirim ke browser.
+      Selama belum diisi, login berjalan seperti biasa.</p>
+      ${ts && ts.disabledByEnv ? '<p class="small warn">Captcha sedang dinonaktifkan lewat TURNSTILE_DISABLED=1 di .env server.</p>' : ''}
+      ${ts && ts.source === 'env' && (ts.siteKey || ts.hasSecret) ? '<p class="small muted">Key saat ini diatur lewat .env server (TURNSTILE_SITE_KEY/TURNSTILE_SECRET_KEY).</p>' : ''}
+      <p class="small">Status: ${ts && ts.enabled ? '<span class="badge green">Aktif di form login</span>' : '<span class="badge amber">Belum aktif</span>'}</p>
+      <label>Site Key</label><input id="ts-site" value="${esc(ts ? ts.siteKey : '')}" autocomplete="off" placeholder="0x4AAAAAAA...">
+      <label>Secret Key ${ts && ts.hasSecret ? '(sudah tersimpan — kosongkan bila tidak diganti)' : ''}</label>
+      <input id="ts-secret" type="password" autocomplete="new-password" placeholder="${ts && ts.hasSecret ? '••••••••' : '0x4AAAAAAA...'}">
+      <div class="row">
+        <button class="primary shrink" id="ts-save">Simpan & aktifkan</button>
+        <button class="ghost shrink" id="ts-disable">Nonaktifkan captcha</button>
+      </div>
+      <p class="small muted">Setelah mengaktifkan, coba keluar lalu masuk lagi untuk memastikan captcha bekerja.
+      Bila terkunci karena key salah, isi <b>TURNSTILE_DISABLED=1</b> di file .env server lalu restart aplikasi,
+      login, perbaiki/nonaktifkan key di sini, lalu hapus baris itu dan restart lagi.</p>
     </div>`;
   bindHeader();
+  document.getElementById('ts-save')?.addEventListener('click', async () => {
+    try {
+      const r = await api('/api/turnstile', { method: 'POST', body: {
+        siteKey: document.getElementById('ts-site').value,
+        secretKey: document.getElementById('ts-secret').value,
+      } });
+      toast(r.warning || r.message || 'Captcha tersimpan.', !!r.warning);
+      viewPengguna();
+    } catch (e) { toast(e.message, true); }
+  });
+  document.getElementById('ts-disable')?.addEventListener('click', async () => {
+    if (!confirm('Nonaktifkan captcha Cloudflare di form login?')) return;
+    try {
+      const r = await api('/api/turnstile', { method: 'POST', body: { disable: true } });
+      toast(r.message || 'Captcha dinonaktifkan.');
+      viewPengguna();
+    } catch (e) { toast(e.message, true); }
+  });
   const userForm = (u = {}) => {
     const box = modal(`<h3 style="margin-top:0">${u.id ? 'Ubah' : 'Tambah'} user</h3>
       <label>Nama</label><input id="u-name" value="${esc(u.name || '')}">
