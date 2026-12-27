@@ -116,14 +116,21 @@ stok/outlet/harga yang diupload itu.
 
 ## 8. Backup
 
-Seluruh data aplikasi ada di satu file: `data/aplikasi.db` di folder
-aplikasi. Backup = menyalin file itu.
+Backup berjalan **otomatis dari aplikasi**: sekali sehari (kalender WITA)
+aplikasi membuat salinan konsisten database ke folder `data/backup/` di
+folder aplikasi, dengan nama `aplikasi-YYYY-MM-DD.db`, memakai cara aman
+SQLite (`VACUUM INTO`) walau aplikasi sedang jalan. Backup yang lebih lama
+dari **14 hari** dihapus otomatis.
 
-- Cara paling sederhana: berkala salin `data/aplikasi.db` ke laptop/flashdisk
-  lewat SSH (`scp`) atau fitur file di panel bila ada.
-- Simpan beberapa salinan bertanggal, jangan hanya satu.
-- Restore: matikan aplikasi, ganti `data/aplikasi.db` dengan file backup,
-  nyalakan lagi.
+Admin bisa melihat daftar backup, menekan **Buat backup sekarang**, dan
+mengunduh file backup dari menu **Pengguna → Backup database harian**.
+Sesekali unduh backup ke laptop/HP juga, jangan hanya di STB yang sama —
+file backup berisi seluruh data aplikasi, simpan di tempat aman.
+
+**Restore:** matikan aplikasi di panel, ganti `data/aplikasi.db` dengan
+file backup (hapus juga `aplikasi.db-wal` dan `aplikasi.db-shm` bila ada),
+lalu nyalakan lagi. Data kembali seperti saat backup itu dibuat; transaksi
+setelah tanggal backup tidak ikut kembali.
 
 Karena STB di rumah bisa mati listrik, backup berkala ini penting — microSD
 juga bisa rusak. Pertimbangkan microSD yang bagus dan, bila ada, UPS kecil.

@@ -1314,6 +1314,9 @@ async function viewStok() {
 async function viewPengguna() {
   const data = await api('/api/users');
   const ts = await api('/api/turnstile').catch(() => null);
+  const bk = await api('/api/backups').catch(() => null);
+  const fmtSize = (n) => n >= 1048576 ? (n / 1048576).toFixed(1).replace('.', ',') + ' MB'
+    : Math.max(1, Math.round(n / 1024)) + ' KB';
   $app.innerHTML = headerHtml('Pengguna') + `
     <h2>Akun tim</h2>
     <div class="card">
@@ -1331,6 +1334,28 @@ async function viewPengguna() {
       <button class="ghost small shrink" data-user-edit="${u.id}">Ubah</button>
       <button class="danger small shrink" data-user-del="${u.id}">Hapus</button></div>`).join('')}
       </div>
+    </div>
+    <h2>Backup database harian</h2>
+    <div class="card">
+      <p class="small muted">Aplikasi otomatis membuat salinan database sekali sehari ke folder
+      <b>data/backup/</b> di server (file <b>aplikasi-YYYY-MM-DD.db</b>) dan menyimpan
+      ${bk ? bk.retentionDays : 14} hari terakhir; yang lebih lama dihapus otomatis.
+      Sesekali unduh backup ke laptop/HP Anda juga, jangan hanya di server yang sama.</p>
+      ${bk && !bk.enabled ? '<p class="small warn">Backup otomatis sedang dinonaktifkan lewat BACKUP_DISABLED=1 di .env server. Tombol buat backup manual di bawah tetap bisa dipakai.</p>' : ''}
+      <p class="small">Status: ${bk && bk.backups.length
+        ? `<span class="badge green">Backup terakhir ${esc(bk.backups[0].date)}</span>`
+        : '<span class="badge amber">Belum ada backup</span>'}</p>
+      <button class="primary" id="bk-create">Buat backup sekarang</button>
+      <div style="margin-top:10px">
+      ${bk && bk.backups.length ? bk.backups.map((b) => `<div class="list-item"><div class="grow">
+        <b>${esc(b.name)}</b><br>
+        <span class="small muted">${esc(b.date)} · ${fmtSize(b.size)}</span>
+      </div>
+      <button class="ghost small shrink" data-backup-download="${esc(b.name)}">Unduh</button></div>`).join('')
+        : '<p class="small muted">Belum ada file backup. Tekan "Buat backup sekarang" untuk membuat yang pertama.</p>'}
+      </div>
+      <p class="small muted">Memulihkan backup: hentikan aplikasi, ganti file <b>data/aplikasi.db</b>
+      dengan file backup (hapus juga aplikasi.db-wal dan aplikasi.db-shm bila ada), lalu jalankan lagi.</p>
     </div>
     <h2>Captcha Cloudflare (Turnstile)</h2>
     <div class="card">
@@ -1353,6 +1378,27 @@ async function viewPengguna() {
       login, perbaiki/nonaktifkan key di sini, lalu hapus baris itu dan restart lagi.</p>
     </div>`;
   bindHeader();
+  document.getElementById('bk-create')?.addEventListener('click', async () => {
+    try {
+      const r = await api('/api/backups', { method: 'POST', body: {} });
+      toast('Backup dibuat: ' + r.name);
+      viewPengguna();
+    } catch (e) { toast(e.message, true); }
+  });
+  document.querySelectorAll('[data-backup-download]').forEach((b) => b.addEventListener('click', async () => {
+    try {
+      const name = b.dataset.backupDownload;
+      const res = await fetch('/api/backups/' + encodeURIComponent(name) + '/download',
+        { headers: { Authorization: 'Bearer ' + token } });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Gagal mengunduh backup.');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(await res.blob());
+      a.download = name;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      toast('Backup diunduh: ' + name);
+    } catch (e) { toast(e.message, true); }
+  }));
   document.getElementById('ts-save')?.addEventListener('click', async () => {
     try {
       const r = await api('/api/turnstile', { method: 'POST', body: {

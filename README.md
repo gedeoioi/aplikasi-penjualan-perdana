@@ -137,29 +137,32 @@ Ikuti petunjuknya (pilih redirect HTTP → HTTPS). Sertifikat diperpanjang otoma
 
 ## 9. Backup database
 
-Database hanya satu file: `data/aplikasi.db`. Backup harian otomatis dengan cron:
+Backup berjalan **otomatis dari aplikasi**, tidak perlu cron: sekali sehari
+(kalender WITA, dicek saat aplikasi mulai dan tiap jam) aplikasi membuat
+salinan konsisten database ke folder `data/backup/` dengan nama
+`aplikasi-YYYY-MM-DD.db`, memakai `VACUUM INTO` SQLite sehingga aman walau
+aplikasi sedang dipakai. Backup yang lebih lama dari **14 hari** dihapus
+otomatis (ubah lewat `BACKUP_RETENTION_DAYS` di `.env`; nonaktifkan backup
+otomatis dengan `BACKUP_DISABLED=1`).
 
-```bash
-sudo mkdir -p /var/backups/aplikasi-perdana
-sudo crontab -e
-```
+Admin bisa melihat daftar backup, menekan **Buat backup sekarang**, dan
+mengunduh file backup dari menu **Pengguna → Backup database harian**.
+Sesekali unduh backup ke komputer Anda juga, jangan hanya di VPS yang sama —
+file backup berisi seluruh data aplikasi, simpan di tempat aman.
 
-Tambahkan baris (backup tiap jam 02.00, simpan 14 hari terakhir):
-
-```cron
-0 2 * * * cp /var/www/aplikasi-perdana/data/aplikasi.db /var/backups/aplikasi-perdana/aplikasi-$(date +\%F).db && find /var/backups/aplikasi-perdana -name '*.db' -mtime +14 -delete
-```
-
-Sesekali unduh backup ke komputer Anda juga, jangan hanya di VPS yang sama.
-
-**Restore:** hentikan service, timpa file database, jalankan lagi:
+**Restore:** hentikan service, ganti file database dengan file backup,
+hapus file `-wal`/`-shm` lama bila ada, lalu jalankan lagi:
 
 ```bash
 sudo systemctl stop aplikasi-perdana
-sudo cp /var/backups/aplikasi-perdana/aplikasi-YYYY-MM-DD.db /var/www/aplikasi-perdana/data/aplikasi.db
+sudo cp /var/www/aplikasi-perdana/data/backup/aplikasi-YYYY-MM-DD.db /var/www/aplikasi-perdana/data/aplikasi.db
+sudo rm -f /var/www/aplikasi-perdana/data/aplikasi.db-wal /var/www/aplikasi-perdana/data/aplikasi.db-shm
 sudo chown www-data:www-data /var/www/aplikasi-perdana/data/aplikasi.db
 sudo systemctl start aplikasi-perdana
 ```
+
+Setelah restore, data kembali seperti saat backup itu dibuat; transaksi
+setelah tanggal backup tidak ikut kembali.
 
 ## 10. Cara update aplikasi
 

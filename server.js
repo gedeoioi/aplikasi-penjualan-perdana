@@ -164,6 +164,79 @@ function err(res, status, message) { return res.status(status).json({ ok: false,
 const clean = (v) => String(v ?? '').trim();
 const toInt = (v) => { const n = parseInt(String(v ?? '').replace(/[^\d-]/g, ''), 10); return Number.isFinite(n) ? n : 0; };
 
+// ---------- Backup database harian ----------
+// Sekali sehari (kalender WITA) aplikasi membuat salinan konsisten database
+// ke data/backup/aplikasi-YYYY-MM-DD.db memakai VACUUM INTO SQLite, jadi
+// aman walau aplikasi sedang jalan. Backup lama di luar masa simpan
+// (default 14 hari, BACKUP_RETENTION_DAYS) dihapus otomatis.
+const BACKUP_DIR = path.join(ROOT, 'data', 'backup');
+const backupEnabled = () => !/^(1|true|yes)$/i.test(clean(process.env.BACKUP_DISABLED));
+const backupRetentionDays = () => {
+  const n = parseInt(process.env.BACKUP_RETENTION_DAYS || '14', 10);
+  return Number.isFinite(n) && n > 0 ? n : 14;
+};
+const BACKUP_NAME_RE = /^aplikasi-(\d{4}-\d{2}-\d{2})\.db$/;
+function listBackups() {
+  let names = [];
+  try { names = fs.readdirSync(BACKUP_DIR); } catch (_) { return []; }
+  return names
+    .map((name) => {
+      const m = name.match(BACKUP_NAME_RE);
+      if (!m) return null;
+      try {
+        const st = fs.statSync(path.join(BACKUP_DIR, name));
+        return { name, date: m[1], size: st.size, modifiedAt: st.mtime.toISOString() };
+      } catch (_) { return null; }
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.date.localeCompare(a.date));
+}
+function rotateBackups() {
+  const keepDays = backupRetentionDays();
+  const cutoff = new Date(todayWita() + 'T00:00:00Z');
+  cutoff.setUTCDate(cutoff.getUTCDate() - (keepDays - 1));
+  const cutoffText = cutoff.toISOString().slice(0, 10);
+  let removed = 0;
+  for (const b of listBackups()) {
+    if (b.date < cutoffText) {
+      try { fs.unlinkSync(path.join(BACKUP_DIR, b.name)); removed++; } catch (_) {}
+    }
+  }
+  return removed;
+}
+function createBackup({ force = false } = {}) {
+  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  const date = todayWita();
+  const name = `aplikasi-${date}.db`;
+  const target = path.join(BACKUP_DIR, name);
+  if (!force && fs.existsSync(target)) {
+    rotateBackups();
+    return { created: false, name, date, backups: listBackups() };
+  }
+  // Tulis ke file sementara dulu, lalu rename: file backup harian tidak
+  // pernah tampil setengah jadi, dan backup hari ini bisa diperbarui manual.
+  const tmp = path.join(BACKUP_DIR, `.tmp-${process.pid}-${Date.now()}.db`);
+  try {
+    db.exec(`VACUUM INTO '${tmp.replace(/'/g, "''")}'`);
+    fs.renameSync(tmp, target);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (_) {}
+    throw e;
+  }
+  const removed = rotateBackups();
+  const info = listBackups().find((b) => b.name === name);
+  return { created: true, name, date, size: info ? info.size : 0, removed, backups: listBackups() };
+}
+function runDailyBackup() {
+  if (!backupEnabled()) return;
+  try {
+    const r = createBackup();
+    if (r.created) console.log(`Backup harian dibuat: data/backup/${r.name}`);
+  } catch (e) {
+    console.error('Backup harian gagal:', e.message);
+  }
+}
+
 // Sesi dari header Authorization: Bearer <token> atau cookie sesi.
 function currentUser(req) {
   let token = '';
@@ -504,6 +577,30 @@ app.post('/api/turnstile', requireRole('admin'), async (req, res) => {
   setSetting('turnstile_site_key', siteKey);
   setSetting('turnstile_secret_key', secretKey);
   res.json({ ok: true, enabled: true, warning, message: 'Captcha Cloudflare aktif di form login. Coba keluar lalu masuk lagi untuk memastikan.' });
+});
+// Backup database harian (admin): lihat daftar, buat/perbarui backup hari
+// ini, dan unduh file backup. File backup berisi seluruh data aplikasi,
+// jadi hanya admin utama yang boleh mengaksesnya.
+app.get('/api/backups', requireRole('admin'), (req, res) => {
+  res.json({
+    ok: true, enabled: backupEnabled(), retentionDays: backupRetentionDays(),
+    today: todayWita(), backups: listBackups(),
+  });
+});
+app.post('/api/backups', requireRole('admin'), (req, res) => {
+  try {
+    const r = createBackup({ force: true });
+    res.json({ ok: true, ...r, enabled: backupEnabled(), retentionDays: backupRetentionDays() });
+  } catch (e) { return err(res, 500, 'Backup gagal dibuat: ' + e.message); }
+});
+app.get('/api/backups/:name/download', requireRole('admin'), (req, res) => {
+  const name = clean(req.params.name);
+  if (!BACKUP_NAME_RE.test(name)) return err(res, 404, 'File backup tidak ditemukan.');
+  const file = path.join(BACKUP_DIR, name);
+  if (!fs.existsSync(file)) return err(res, 404, 'File backup tidak ditemukan.');
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+  res.sendFile(file);
 });
 // ---------- Beranda (admin) ----------
 app.get('/api/dashboard', requireRole('admin'), (req, res) => {
@@ -1565,4 +1662,10 @@ app.get('*', (req, res) => {
   if (req.path.startsWith('/api/')) return err(res, 404, 'Tidak ditemukan.');
   res.sendFile(path.join(ROOT, 'public', 'index.html'));
 });
-app.listen(PORT, () => console.log(`Aplikasi berjalan di http://localhost:${PORT} (${IS_BUN ? 'Bun' : 'Node.js'})`));
+app.listen(PORT, () => {
+  console.log(`Aplikasi berjalan di http://localhost:${PORT} (${IS_BUN ? 'Bun' : 'Node.js'})`);
+  // Backup harian: cek saat aplikasi mulai, lalu tiap jam. File bertanggal
+  // hari ini (WITA) hanya dibuat sekali; hari berikutnya dibuat otomatis.
+  runDailyBackup();
+  setInterval(runDailyBackup, 60 * 60 * 1000).unref?.();
+});
