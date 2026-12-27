@@ -295,10 +295,23 @@ async function viewBeranda() {
 }
 
 // ---------- Menu Kasir: riwayat transaksi SF per kabupaten ----------
-let kasirFilter = { period: 'today', method: '', q: '', date: '', regency: '' };
+const KASIR_METHODS = ['Tunai', 'Transfer', 'Finpay'];
+let kasirFilter = { period: 'today', methods: [...KASIR_METHODS], q: '', date: '', regency: '' };
+function kasirParams() {
+  const f = kasirFilter;
+  return new URLSearchParams({
+    period: f.period, methods: f.methods.join(','), q: f.q, date: f.date, regency: f.regency,
+  });
+}
 async function viewKasir() {
   const f = kasirFilter;
-  const params = new URLSearchParams(f);
+  const params = kasirParams();
+  const shownLabel = !f.methods.length
+    ? 'Semua metode (tidak ada yang dicentang)'
+    : f.methods.length === KASIR_METHODS.length ? 'Semua metode' : f.methods.join(' + ');
+  const shownMethods = (!f.methods.length || f.methods.length === KASIR_METHODS.length)
+    ? KASIR_METHODS : f.methods;
+  const methodValue = (row, m) => m === 'Tunai' ? row.tunai : m === 'Transfer' ? row.transfer : row.finpay;
   const d = await api('/api/kasir/history?' + params.toString());
   const isAdmin = state.user.role === 'admin';
   $app.innerHTML = headerHtml('Kasir') + `
@@ -315,12 +328,16 @@ async function viewKasir() {
           <option value="date" ${f.period === 'date' ? 'selected' : ''}>Pilih tanggal</option>
           <option value="all" ${f.period === 'all' ? 'selected' : ''}>Semua</option>
         </select></div>
-        <div><label>Pembayaran</label><select id="k-method">
-          <option value="">Semua metode</option>
-          <option ${f.method === 'Tunai' ? 'selected' : ''}>Tunai</option>
-          <option ${f.method === 'Transfer' ? 'selected' : ''}>Transfer</option>
-          <option ${f.method === 'Finpay' ? 'selected' : ''}>Finpay</option>
-        </select></div>
+        <div><label>Pembayaran</label>
+          <div class="check-group" id="k-methods">
+            <label class="check-item"><input type="checkbox" id="k-method-all"
+              ${f.methods.length === KASIR_METHODS.length ? 'checked' : ''}> Semua metode</label>
+            ${KASIR_METHODS.map((m) => `<label class="check-item">
+              <input type="checkbox" class="k-method" value="${m}"
+                ${f.methods.includes(m) ? 'checked' : ''}> ${m}</label>`).join('')}
+          </div>
+          <div class="small muted">Menampilkan: ${esc(shownLabel)}</div>
+        </div>
       </div>
       ${f.period === 'date' ? `<label>Tanggal</label><input type="date" id="k-date" value="${esc(f.date)}">` : ''}
       <label>Cari nama SF / outlet / produk</label><input id="k-q" value="${esc(f.q)}" placeholder="Ketik lalu tekan Enter">
@@ -331,11 +348,12 @@ async function viewKasir() {
       <div class="card stat" style="margin:0"><div class="label">Transaksi</div><div class="value">${num(d.summary.transactions)}</div></div>
       <div class="card stat" style="margin:0"><div class="label">Jumlah qty</div><div class="value">${num(d.summary.qty)} pcs</div></div>
       <div class="card stat" style="margin:0"><div class="label">Jumlah uang</div><div class="value red">${rp(d.summary.total)}</div>
-        <div class="small muted">Tunai ${rp(d.summary.tunai)} · Transfer ${rp(d.summary.transfer)} · Finpay ${rp(d.summary.finpay)}</div></div>
+        <div class="small muted">${shownMethods
+          .map((m) => `${m} ${rp(methodValue(d.summary, m))}`).join(' · ')}</div></div>
     </div>
     <div class="card" style="margin-top:14px"><h3 style="margin-top:0">Rincian per SF</h3>
-      ${d.perSf.length ? `<div class="tablewrap"><table><tr><th>SF</th><th class="num">Transaksi</th><th class="num">Qty</th><th class="num">Tunai</th><th class="num">Transfer</th><th class="num">Finpay</th><th class="num">Uang</th></tr>
-        ${d.perSf.map((r) => `<tr><td>${esc(r.sfName)}</td><td class="num">${num(r.transactions)}</td><td class="num">${num(r.qty)}</td><td class="num">${rp(r.tunai)}</td><td class="num">${rp(r.transfer)}</td><td class="num">${rp(r.finpay)}</td><td class="num">${rp(r.total)}</td></tr>`).join('')}</table></div>`
+      ${d.perSf.length ? `<div class="tablewrap"><table><tr><th>SF</th><th class="num">Transaksi</th><th class="num">Qty</th>${shownMethods.map((m) => `<th class="num">${m}</th>`).join('')}<th class="num">Uang</th></tr>
+        ${d.perSf.map((r) => `<tr><td>${esc(r.sfName)}</td><td class="num">${num(r.transactions)}</td><td class="num">${num(r.qty)}</td>${shownMethods.map((m) => `<td class="num">${rp(methodValue(r, m))}</td>`).join('')}<td class="num">${rp(r.total)}</td></tr>`).join('')}</table></div>`
         : '<p class="muted">Tidak ada transaksi pada filter ini.</p>'}
     </div>
     <div class="card"><h3 style="margin-top:0">Daftar transaksi</h3>
@@ -347,21 +365,25 @@ async function viewKasir() {
       </div></div>`).join('') : '<p class="muted">Tidak ada transaksi.</p>'}
     </div>`;
   bindHeader();
-  const apply = () => {
+  const allBox = document.getElementById('k-method-all');
+  if (allBox) allBox.indeterminate = f.methods.length > 0 && f.methods.length < KASIR_METHODS.length;
+  const apply = (methods) => {
     kasirFilter = {
       regency: document.getElementById('k-regency')?.value || '',
       period: document.getElementById('k-period').value,
-      method: document.getElementById('k-method').value,
+      methods: methods ?? [...document.querySelectorAll('.k-method:checked')].map((el) => el.value),
       date: document.getElementById('k-date')?.value || f.date,
       q: document.getElementById('k-q').value,
     };
     viewKasir();
   };
-  ['k-regency', 'k-period', 'k-method', 'k-date'].forEach((id) => document.getElementById(id)?.addEventListener('change', apply));
+  ['k-regency', 'k-period', 'k-date'].forEach((id) => document.getElementById(id)?.addEventListener('change', () => apply()));
+  document.querySelectorAll('.k-method').forEach((el) => el.addEventListener('change', () => apply()));
+  allBox?.addEventListener('change', () => apply(allBox.checked ? [...KASIR_METHODS] : []));
   document.getElementById('k-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') apply(); });
   document.getElementById('k-laporan').addEventListener('click', async () => {
     try {
-      const res = await fetch('/api/kasir/laporan.csv?' + new URLSearchParams(kasirFilter).toString(),
+      const res = await fetch('/api/kasir/laporan.csv?' + kasirParams().toString(),
         { headers: { Authorization: 'Bearer ' + token } });
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Gagal mengunduh laporan.');
       const name = (res.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/)?.[1]

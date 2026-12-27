@@ -1426,18 +1426,33 @@ function kasirSales(req) {
   const regency = req.user.role === 'kasir' ? req.user.regency : clean(req.query.regency);
   if (req.user.role === 'kasir' && !regency) throw new Error('Kabupaten tugas kasir belum diatur admin.');
   const period = clean(req.query.period) || 'today';
-  const method = clean(req.query.method);
+  // Filter pembayaran bisa beberapa metode sekaligus (checkbox):
+  // methods=Tunai,Finpay (atau diulang), method lama tetap diterima.
+  // Pilihan kosong / semua metode = tanpa filter pembayaran.
+  const PAYMENT_METHODS = ['Tunai', 'Transfer', 'Finpay'];
+  const rawMethods = []
+    .concat(req.query.methods ?? [], req.query.method ?? [])
+    .flatMap((v) => String(v).split(','))
+    .map((v) => PAYMENT_METHODS.find((m) => m.toLowerCase() === clean(v).toLowerCase()))
+    .filter(Boolean);
+  const methods = PAYMENT_METHODS.filter((m) => rawMethods.includes(m));
+  const method = methods.join(', ');
   const q = clean(req.query.q);
   const today = todayWita();
   let dateCond = '1=1', dateParams = [];
   if (period === 'today') { dateCond = 's.sale_date = ?'; dateParams = [today]; }
   else if (period === 'month') { dateCond = 'substr(s.sale_date,1,7) = substr(?,1,7)'; dateParams = [today]; }
   else if (period === 'date' && clean(req.query.date)) { dateCond = 's.sale_date = ?'; dateParams = [clean(req.query.date)]; }
+  const methodCond = (!methods.length || methods.length === PAYMENT_METHODS.length)
+    ? '1=1'
+    : `s.payment_method IN (${methods.map(() => '?').join(',')})`;
   const where = `(? = '' OR lower(s.regency) = lower(?)) AND ${dateCond}
-    AND (? = '' OR s.payment_method = ?)
+    AND ${methodCond}
     AND (? = '' OR s.outlet_name LIKE '%' || ? || '%' OR s.product_name LIKE '%' || ? || '%'
          OR EXISTS (SELECT 1 FROM sf_members m WHERE m.id = s.sf_member_id AND m.name LIKE '%' || ? || '%'))`;
-  const params = [regency, regency, ...dateParams, method, method, q, q, q, q];
+  const params = [regency, regency, ...dateParams,
+    ...((!methods.length || methods.length === PAYMENT_METHODS.length) ? [] : methods),
+    q, q, q, q];
   const sales = saleRowsWithSerials(where, params);
   const visits = new Set(sales.map((s) => s.visit_group));
   const byMethod = (rows, m) => rows.filter((s) => s.payment_method === m).reduce((a, s) => a + s.total, 0);
@@ -1461,34 +1476,36 @@ function kasirSales(req) {
   }
   const perSf = Object.values(perSfMap).map((r) => ({ ...r, transactions: r.transactions.size }))
     .sort((a, b) => b.total - a.total);
-  return { regency, period, method, q, sales, summary, perSf };
+  return { regency, period, method, methods, q, sales, summary, perSf };
 }
 app.get('/api/kasir/history', requireRole('admin', 'kasir'), (req, res) => {
   try {
-    const { regency, sales, summary, perSf } = kasirSales(req);
+    const { regency, methods, sales, summary, perSf } = kasirSales(req);
     const regencies = db.prepare("SELECT DISTINCT regency FROM outlets WHERE regency <> '' ORDER BY regency").all().map((r) => r.regency);
-    res.json({ ok: true, regency, regencies, summary, perSf, sales: sales.slice(0, 300) });
+    res.json({ ok: true, regency, regencies, methods, summary, perSf, sales: sales.slice(0, 300) });
   } catch (e) { return err(res, 400, e.message); }
 });
 // Laporan penjualan kasir (CSV untuk Excel): kabupaten dipaksa server untuk
 // kasir, admin mengunduh kabupaten pilihannya; filter aktif ikut berlaku.
 app.get('/api/kasir/laporan.csv', requireRole('admin', 'kasir'), (req, res) => {
   try {
-    const { regency, period, method, q, sales, summary } = kasirSales(req);
+    const { regency, period, methods, q, sales, summary } = kasirSales(req);
+    const shownMethods = (!methods.length || methods.length === 3)
+      ? ['Tunai', 'Transfer', 'Finpay'] : methods;
+    const methodLabel = shownMethods.length === 3 ? 'Semua metode' : shownMethods.join(' + ');
     const periodLabel = { today: 'Hari ini', month: 'Bulan ini', date: clean(req.query.date) || 'Pilih tanggal', all: 'Semua' }[period] || period;
     const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const lines = [
       ['Laporan Penjualan SF'].map(esc).join(','),
       ['Kabupaten', regency || 'Semua kabupaten'].map(esc).join(','),
       ['Periode', periodLabel].map(esc).join(','),
-      ['Metode Pembayaran', method || 'Semua metode'].map(esc).join(','),
+      ['Metode Pembayaran', methodLabel].map(esc).join(','),
       ...(q ? [['Pencarian', q].map(esc).join(',')] : []),
       ['Total Transaksi', summary.transactions].map(esc).join(','),
       ['Total Qty', summary.qty].map(esc).join(','),
       ['Total Uang', summary.total].map(esc).join(','),
-      ['Total Tunai', summary.tunai].map(esc).join(','),
-      ['Total Transfer', summary.transfer].map(esc).join(','),
-      ['Total Finpay', summary.finpay].map(esc).join(','),
+      ...shownMethods.map((m) => [`Total ${m}`,
+        m === 'Tunai' ? summary.tunai : m === 'Transfer' ? summary.transfer : summary.finpay].map(esc).join(',')),
       '',
       'Tanggal,Nama SF,Outlet,Kabupaten,Produk,Tipe,Qty,Harga Satuan,Harga Modal Satuan,Total,Total Modal,Metode Pembayaran,SN,MSISDN,Catatan',
     ];
