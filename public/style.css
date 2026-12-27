@@ -248,3 +248,12 @@ button,input,select,textarea{font-family:inherit}
   #print-area{display:block}
   .print-doc{font-size:12.5px}
 }
+
+/* PWA: kartu + lembar petunjuk pasang aplikasi di HP */
+.install-card{display:flex;gap:12px;align-items:flex-start;width:min(420px,100%);margin-top:18px;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:14px 16px;text-align:left}
+.install-card img,.install-sheet-card img{border-radius:10px;flex:none}
+.install-steps{margin:8px 0 0;padding-left:18px;font-size:13px;color:var(--muted);line-height:1.6}
+.install-sheet{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:flex-end;justify-content:center;z-index:60;padding:12px}
+.install-sheet-card{background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:16px;width:min(440px,100%);max-height:85vh;overflow:auto}
+.install-sheet-card .btn-install-app{width:100%;margin-top:14px;height:48px}
+@media print{.install-card,.install-sheet{display:none!important}}

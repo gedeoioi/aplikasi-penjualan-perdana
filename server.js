@@ -149,7 +149,18 @@ CREATE TABLE IF NOT EXISTS stock_moves (
 // ---------- Helper ----------
 const app = express();
 app.use(express.json({ limit: '30mb' }));
-app.use(express.static(path.join(ROOT, 'public')));
+app.use(express.static(path.join(ROOT, 'public'), {
+  setHeaders(res, filePath) {
+    if (filePath.endsWith('manifest.webmanifest')) {
+      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    }
+    if (filePath.endsWith('sw.js')) {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Service-Worker-Allowed', '/');
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+  },
+}));
 
 const nowMs = () => Date.now();
 function todayWita() {

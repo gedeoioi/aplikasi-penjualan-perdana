@@ -32,6 +32,63 @@ function bindThemeToggle() {
 }
 applyTheme(currentTheme());
 
+// ---------- PWA: pasang aplikasi di HP ----------
+let deferredInstallPrompt = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  document.querySelectorAll('.btn-install-app').forEach((b) => { b.hidden = false; });
+});
+window.addEventListener('appinstalled', () => { deferredInstallPrompt = null; toast('Aplikasi terpasang di layar utama HP.'); });
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+}
+const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+function installStepsHtml() {
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  return ios
+    ? '<ol class="install-steps"><li>Buka alamat aplikasi ini di Safari.</li><li>Ketuk tombol <b>Bagikan</b> (kotak dengan panah ke atas).</li><li>Pilih <b>Tambahkan ke Layar Utama</b>, lalu ketuk <b>Tambah</b>.</li></ol>'
+    : '<ol class="install-steps"><li>Buka alamat aplikasi ini di Chrome Android.</li><li>Ketuk menu <b>⋮</b> di kanan atas.</li><li>Pilih <b>Instal aplikasi</b> atau <b>Tambahkan ke layar utama</b>.</li></ol>';
+}
+function installCardHtml() {
+  if (isStandalone()) return '';
+  return `<div class="install-card">
+    <img src="/icon-192.png" alt="" width="44" height="44">
+    <div class="grow"><b>Pasang aplikasi di HP</b>
+    <div class="small muted">Ikon Perdana Telkomsel di layar utama, dibuka layar penuh seperti aplikasi.</div>
+    ${installStepsHtml()}</div>
+    <button type="button" class="primary small btn-install-app" ${deferredInstallPrompt ? '' : 'hidden'}>Pasang aplikasi</button>
+  </div>`;
+}
+async function promptInstall() {
+  if (!deferredInstallPrompt) return toast('Gunakan menu browser untuk memasang aplikasi, ikuti langkah di kartu pasang.');
+  deferredInstallPrompt.prompt();
+  await deferredInstallPrompt.userChoice.catch(() => {});
+  deferredInstallPrompt = null;
+}
+function bindInstallButtons() {
+  document.querySelectorAll('.btn-install-app').forEach((b) =>
+    b.addEventListener('click', promptInstall));
+}
+function showInstallSheet() {
+  document.getElementById('install-sheet')?.remove();
+  const wrap = document.createElement('div');
+  wrap.id = 'install-sheet';
+  wrap.className = 'install-sheet';
+  wrap.innerHTML = `<div class="install-sheet-card">
+    <div class="row"><img src="/icon-192.png" alt="" width="44" height="44">
+    <div class="grow"><b>Pasang aplikasi di HP</b>
+    <div class="small muted">Ikon Perdana Telkomsel di layar utama, dibuka layar penuh seperti aplikasi.</div></div>
+    <button type="button" class="ghost small shrink" id="install-close">Tutup</button></div>
+    ${installStepsHtml()}
+    <button type="button" class="primary btn-install-app" ${deferredInstallPrompt ? '' : 'hidden'}>Pasang aplikasi</button>
+  </div>`;
+  document.body.appendChild(wrap);
+  wrap.addEventListener('click', (e) => { if (e.target === wrap) wrap.remove(); });
+  document.getElementById('install-close').addEventListener('click', () => wrap.remove());
+  bindInstallButtons();
+}
+
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const rp = (n) => 'Rp' + Number(n || 0).toLocaleString('id-ID');
 const num = (n) => Number(n || 0).toLocaleString('id-ID');
@@ -278,11 +335,13 @@ function headerHtml(sub) {
   return `<header class="top">
     <div style="flex:1"><h1>Aplikasi Perdana & Voucher</h1>
     <div class="sub">${esc(sub || '')}${u ? ` · ${esc(u.name || u.username)} (${esc(ROLE_LABEL[u.role] || u.role)}${u.regency ? ' · ' + esc(u.regency) : ''})` : ''}</div></div>
-    ${u ? `<button class="ghost small shrink" id="btn-theme">${currentTheme() === 'light' ? '🌙 Gelap' : '☀️ Terang'}</button>
+    ${u ? `<button class="ghost small shrink" id="btn-install" title="Pasang aplikasi di HP" aria-label="Pasang aplikasi di HP">📱</button>
+    <button class="ghost small shrink" id="btn-theme">${currentTheme() === 'light' ? '🌙 Gelap' : '☀️ Terang'}</button>
     <button class="ghost small shrink" id="btn-logout">Keluar</button>` : ''}
   </header>`;
 }
 function bindHeader() {
+  document.getElementById('btn-install')?.addEventListener('click', showInstallSheet);
   document.getElementById('btn-theme')?.addEventListener('click', () =>
     applyTheme(currentTheme() === 'light' ? 'dark' : 'light'));
   document.getElementById('btn-logout')?.addEventListener('click', async () => {
@@ -349,6 +408,7 @@ function authCardHtml(title, sub, bodyHtml) {
       <div class="auth-body">${bodyHtml}</div>
     </div>
     ${themeToggleHtml()}
+    ${installCardHtml()}
   </div>`;
 }
 function viewSetup() {
@@ -360,6 +420,7 @@ function viewSetup() {
       <button class="primary auth-btn" id="btn-setup">BUAT AKUN ADMIN</button>
       <p class="auth-foot">Buat akun admin pertama untuk mulai memakai aplikasi.</p>`);
   bindThemeToggle();
+  bindInstallButtons();
   document.getElementById('btn-setup').addEventListener('click', async () => {
     try {
       const data = await api('/api/setup-admin', { method: 'POST', body: {
@@ -409,6 +470,7 @@ function viewLogin() {
       <button class="primary auth-btn" id="btn-do-login">MASUK</button>
       <p class="auth-foot">Masuk sebagai tim untuk membuka menu.</p>`);
   bindThemeToggle();
+  bindInstallButtons();
   renderTurnstile();
   const submit = async () => {
     try {
