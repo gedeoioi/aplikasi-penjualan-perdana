@@ -637,19 +637,20 @@ async function renderJualanMain() {
       const taken = chosenIds.has(x.id) && x.id !== row.productId;
       return `<option value="${x.id}" ${x.id === row.productId ? 'selected' : ''} ${taken ? 'disabled' : ''}>${esc(x.name)} \u2014 ${rp(x.price)} \u2014 SN tersedia ${num(x.available)}${taken ? ' (sudah dipilih)' : ''}</option>`;
     }).join('');
-    return `<div class="list-item" style="align-items:flex-start"><div class="grow">
-        <label>Produk ${idx + 1}</label>
+    return `<div class="product-row">
+      <label>Produk ${idx + 1}</label>
+      <div class="product-row-main">
         <select data-jproduct="${idx}">
           <option value="">\u2014 Pilih produk \u2014</option>${options}
         </select>
-        ${p ? `<span class="small muted">Harga satuan <span class="price">${rp(p.price)}</span> \u00b7 SN tersedia milik SF ini: ${num(p.available)}${row.serialIds ? ' \u00b7 SN dipilih manual' : ' \u00b7 SN tertua otomatis'}</span>`
-            : '<span class="small muted">Pilih produk dari dropdown.</span>'}
+        <div class="stepper shrink">
+          <button data-jdec="${idx}" ${!p || row.qty <= 0 ? 'disabled' : ''}>\u2212</button><span class="qty">${row.qty}</span><button data-jinc="${idx}" ${!p || row.qty >= p.available ? 'disabled' : ''}>+</button>
+        </div>
+        <button class="ghost small shrink" data-pick-sn="${idx}" ${p ? '' : 'disabled'}>Pilih SN${row.serialIds ? ` (${num(row.serialIds.length)} dipilih)` : ''}</button>
+        ${jualan.rows.length > 1 ? `<button class="danger small shrink" data-jdel="${idx}" title="Hapus baris produk" aria-label="Hapus baris produk">\u{1F5D1}\uFE0F</button>` : ''}
       </div>
-      <div class="stepper shrink">
-        <button data-jdec="${idx}" ${!p || row.qty <= 0 ? 'disabled' : ''}>\u2212</button><span class="qty">${row.qty}</span><button data-jinc="${idx}" ${!p || row.qty >= p.available ? 'disabled' : ''}>+</button>
-      </div>
-      <button class="ghost small shrink" data-pick-sn="${idx}" ${p ? '' : 'disabled'}>Pilih SN${row.serialIds ? ` (${num(row.serialIds.length)} dipilih)` : ''}</button>
-      ${jualan.rows.length > 1 ? `<button class="danger small shrink" data-jdel="${idx}" title="Hapus baris produk" aria-label="Hapus baris produk">\u{1F5D1}\uFE0F</button>` : ''}
+      ${p ? `<span class="small muted product-row-hint">Harga satuan <span class="price">${rp(p.price)}</span> \u00b7 SN tersedia milik SF ini: ${num(p.available)}${row.serialIds ? ' \u00b7 SN dipilih manual' : ' \u00b7 SN tertua otomatis'}</span>`
+          : '<span class="small muted product-row-hint">Pilih produk dari dropdown.</span>'}
     </div>`;
   }).join('');
   const filledRows = jualan.rows.filter((r) => r.productId && r.qty > 0);

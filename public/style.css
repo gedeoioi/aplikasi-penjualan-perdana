@@ -93,6 +93,24 @@ td.num,th.num{text-align:right}
 .list-item{display:flex;gap:10px;align-items:flex-start;padding:12px 0;border-bottom:1px solid var(--border)}
 .list-item:last-child{border-bottom:0}
 .list-item .grow{flex:1;min-width:0}
+/* Baris produk input penjualan SF: label di atas, lalu dropdown + stepper
+   jumlah + Pilih SN + hapus satu baris setinggi sama, rata tengah. Di HP
+   dropdown full-width dan kontrol turun full-width di bawahnya. */
+.product-row{padding:12px 0;border-bottom:1px solid var(--border)}
+.product-row:last-of-type{border-bottom:0}
+.product-row>label{margin-bottom:6px}
+.product-row-main{display:flex;gap:10px;align-items:center}
+.product-row-main select{flex:1;min-width:0;width:auto;height:48px;margin:0}
+.product-row-main .stepper{flex:0 0 auto}
+.product-row-main .stepper button{width:48px;height:48px}
+.product-row-main>button{height:48px;flex:0 0 auto}
+.product-row-hint{display:block;margin-top:6px}
+@media(max-width:640px){
+  .product-row-main{flex-wrap:wrap}
+  .product-row-main select{flex:1 1 100%}
+  .product-row-main .stepper{flex:0 0 auto}
+  .product-row-main>button.ghost{flex:1}
+}
 .price{color:var(--red);font-weight:700}
 .warn{color:var(--amber)} .ok-text{color:var(--green)}
 details{margin:10px 0}
