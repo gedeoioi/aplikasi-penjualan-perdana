@@ -1515,13 +1515,16 @@ app.delete('/api/sf/sales/:group', requireRole('admin', 'sf'), (req, res) => {
   } catch (e) { try { db.exec('ROLLBACK'); } catch (_) {} return err(res, 400, e.message); }
 });
 
-// ---------- Menu Kasir: riwayat transaksi SF per kabupaten ----------
+// ---------- Menu Kasir & Laporan gudang: transaksi SF per kabupaten ----------
 // Dipakai bersama oleh riwayat di layar dan unduhan laporan, supaya
 // kabupaten + filter yang berlaku selalu sama persis.
 function kasirSales(req) {
-  // Server memaksa kabupaten tugas kasir; admin boleh memilih.
-  const regency = req.user.role === 'kasir' ? req.user.regency : clean(req.query.regency);
-  if (req.user.role === 'kasir' && !regency) throw new Error('Kabupaten tugas kasir belum diatur admin.');
+  // Server memaksa kabupaten tugas kasir/Admin Gudang; admin boleh memilih.
+  const scoped = req.user.role === 'kasir' || req.user.role === 'gudang';
+  const regency = scoped ? req.user.regency : clean(req.query.regency);
+  if (scoped && !clean(regency)) {
+    throw new Error(`Kabupaten tugas ${req.user.role === 'gudang' ? 'Admin Gudang' : 'kasir'} belum diatur admin.`);
+  }
   const period = clean(req.query.period) || 'today';
   // Filter pembayaran bisa beberapa metode sekaligus (checkbox):
   // methods=Tunai,Finpay (atau diulang), method lama tetap diterima.
@@ -1575,16 +1578,21 @@ function kasirSales(req) {
     .sort((a, b) => b.total - a.total);
   return { regency, period, method, methods, q, sales, summary, perSf };
 }
-app.get('/api/kasir/history', requireRole('admin', 'kasir'), (req, res) => {
+app.get('/api/kasir/history', requireRole('admin', 'kasir', 'gudang'), (req, res) => {
   try {
     const { regency, methods, sales, summary, perSf } = kasirSales(req);
-    const regencies = db.prepare("SELECT DISTINCT regency FROM outlets WHERE regency <> '' ORDER BY regency").all().map((r) => r.regency);
+    // Daftar pilihan kabupaten hanya untuk admin; kasir/gudang terkunci
+    // kabupaten tugasnya sendiri.
+    const regencies = req.user.role === 'admin'
+      ? db.prepare("SELECT DISTINCT regency FROM outlets WHERE regency <> '' ORDER BY regency").all().map((r) => r.regency)
+      : [regency].filter(Boolean);
     res.json({ ok: true, regency, regencies, methods, summary, perSf, sales: sales.slice(0, 300) });
   } catch (e) { return err(res, 400, e.message); }
 });
-// Laporan penjualan kasir (CSV untuk Excel): kabupaten dipaksa server untuk
-// kasir, admin mengunduh kabupaten pilihannya; filter aktif ikut berlaku.
-app.get('/api/kasir/laporan.csv', requireRole('admin', 'kasir'), (req, res) => {
+// Laporan penjualan SF (CSV untuk Excel) menu Kasir & Laporan Admin Gudang:
+// kabupaten dipaksa server untuk kasir/gudang, admin mengunduh kabupaten
+// pilihannya lewat menu Kasir; filter aktif ikut berlaku.
+app.get('/api/kasir/laporan.csv', requireRole('admin', 'kasir', 'gudang'), (req, res) => {
   try {
     const { regency, period, methods, q, sales, summary } = kasirSales(req);
     const shownMethods = (!methods.length || methods.length === 3)

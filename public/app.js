@@ -100,7 +100,7 @@ const TABS = {
     ['beranda', '🏠', 'Beranda'], ['kasir', '🧾', 'Kasir'], ['timsf', '👥', 'Tim SF'],
     ['jualan', '🛒', 'Jualan SF'], ['stok', '📦', 'Stok'], ['pengguna', '🔐', 'Pengguna'],
   ],
-  gudang: [['stok', '📦', 'Stok'], ['outlet', '🏪', 'Outlet']],
+  gudang: [['stok', '📦', 'Stok'], ['outlet', '🏪', 'Outlet'], ['laporan', '📊', 'Laporan']],
   kasir: [['kasir', '🧾', 'Kasir']],
   sf: [['jualan', '🛒', 'Jualan SF']],
 };
@@ -137,7 +137,7 @@ async function go(tab) {
     if (tab === 'setup') return viewSetup();
     if (!state.user) return go('login');
     if (tab === 'beranda') return await viewBeranda();
-    if (tab === 'kasir') return await viewKasir();
+    if (tab === 'kasir' || tab === 'laporan') return await viewKasir();
     if (tab === 'timsf') return await viewTimSf();
     if (tab === 'jualan') return await viewJualan();
     if (tab === 'stok') return await viewStok();
@@ -294,7 +294,9 @@ async function viewBeranda() {
   });
 }
 
-// ---------- Menu Kasir: riwayat transaksi SF per kabupaten ----------
+// ---------- Menu Kasir & Laporan Admin Gudang: transaksi SF per kabupaten ----------
+// Tampilan yang sama dipakai kasir (menu Kasir), Admin Gudang (menu Laporan,
+// kabupaten terkunci tugasnya), dan admin (memilih kabupaten).
 const KASIR_METHODS = ['Tunai', 'Transfer', 'Finpay'];
 let kasirFilter = { period: 'today', methods: [...KASIR_METHODS], q: '', date: '', regency: '' };
 function kasirParams() {
@@ -314,8 +316,10 @@ async function viewKasir() {
   const methodValue = (row, m) => m === 'Tunai' ? row.tunai : m === 'Transfer' ? row.transfer : row.finpay;
   const d = await api('/api/kasir/history?' + params.toString());
   const isAdmin = state.user.role === 'admin';
-  $app.innerHTML = headerHtml('Kasir') + `
-    <h2>Riwayat transaksi SF${d.regency ? ' · ' + esc(d.regency) : ''}</h2>
+  const isGudang = state.user.role === 'gudang';
+  $app.innerHTML = headerHtml(isGudang ? 'Laporan' : 'Kasir') + `
+    <h2>${isGudang ? 'Laporan penjualan SF' : 'Riwayat transaksi SF'}${d.regency ? ' · ' + esc(d.regency) : ''}</h2>
+    ${isGudang ? '<p class="small muted">Laporan penjualan SF kabupaten tugas Anda. Atur periode dan metode pembayaran, lalu unduh CSV-nya untuk Excel.</p>' : ''}
     <div class="card">
       <div class="row">
         ${isAdmin ? `<div><label>Kabupaten</label><select id="k-regency">
@@ -1320,7 +1324,7 @@ async function viewPengguna() {
   $app.innerHTML = headerHtml('Pengguna') + `
     <h2>Akun tim</h2>
     <div class="card">
-      <p class="small muted">Admin membuka semua menu · Admin Gudang hanya menu Stok & Outlet kabupaten tugasnya
+      <p class="small muted">Admin membuka semua menu · Admin Gudang hanya menu Stok, Outlet & Laporan kabupaten tugasnya
       (wajib kabupaten, satu gudang aktif per kabupaten) ·
       kasir hanya menu Kasir (wajib kabupaten tugas, satu kasir aktif per kabupaten) ·
       SF hanya menu Jualan SF (dikaitkan ke anggota SF).</p>
@@ -1425,7 +1429,7 @@ async function viewPengguna() {
       <input id="u-password" type="password" autocomplete="new-password">
       <label>Role</label><select id="u-role">
         <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin — semua menu</option>
-        <option value="gudang" ${u.role === 'gudang' ? 'selected' : ''}>Admin Gudang — Stok & Outlet kabupatennya</option>
+        <option value="gudang" ${u.role === 'gudang' ? 'selected' : ''}>Admin Gudang — Stok, Outlet & Laporan kabupatennya</option>
         <option value="kasir" ${u.role === 'kasir' ? 'selected' : ''}>Kasir — hanya menu Kasir</option>
         <option value="sf" ${u.role === 'sf' ? 'selected' : ''}>SF — hanya menu Jualan SF</option>
       </select>
