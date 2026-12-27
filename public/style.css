@@ -93,6 +93,17 @@ td.num,th.num{text-align:right}
 .list-item{display:flex;gap:10px;align-items:flex-start;padding:12px 0;border-bottom:1px solid var(--border)}
 .list-item:last-child{border-bottom:0}
 .list-item .grow{flex:1;min-width:0}
+.list-actions{display:flex;gap:8px;flex:0 0 auto;flex-wrap:wrap;justify-content:flex-end}
+/* Daftar produk/harga/pengguna/outlet/anggota SF di HP: nama, badge,
+   harga, dan stok full-width di atas; tombol turun dua per baris di
+   bawahnya agar teks tidak terdesak vertikal oleh tombol. */
+@media(max-width:640px){
+  .list-item.stack-mobile{flex-direction:column;align-items:stretch}
+  .list-item.stack-mobile .grow{width:100%}
+  .list-item.stack-mobile .badge{white-space:normal}
+  .list-item.stack-mobile .list-actions{display:grid;grid-template-columns:1fr 1fr;width:100%}
+  .list-item.stack-mobile .list-actions button{width:100%}
+}
 /* Baris produk input penjualan SF: label di atas, lalu dropdown + stepper
    jumlah + Pilih SN + hapus satu baris setinggi sama, rata tengah. Di HP
    dropdown full-width dan kontrol turun full-width di bawahnya. */

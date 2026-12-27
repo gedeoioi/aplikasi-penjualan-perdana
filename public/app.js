@@ -936,11 +936,11 @@ function outletSectionHtml(outletsData) {
       </div>
       <button class="ghost" id="t-outlet-add">+ Tambah outlet manual</button>
       <div style="margin-top:10px">
-      ${outletsData.outlets.map((o) => `<div class="list-item"><div class="grow">
+      ${outletsData.outlets.map((o) => `<div class="list-item stack-mobile"><div class="grow">
         <b>${esc(o.name)}</b><br><span class="small muted">ID ${esc(o.external_id || '-')} · ${esc(o.regency)} · SF ${esc(o.sf_name || '-')}</span>
       </div>
-      <button class="ghost small shrink" data-outlet-edit="${o.id}">Ubah</button>
-      <button class="danger small shrink" data-outlet-del="${o.id}">Hapus</button></div>`).join('') || '<p class="muted">Belum ada outlet.</p>'}
+      <div class="list-actions"><button class="ghost small" data-outlet-edit="${o.id}">Ubah</button>
+      <button class="danger small" data-outlet-del="${o.id}">Hapus</button></div></div>`).join('') || '<p class="muted">Belum ada outlet.</p>'}
       </div>
     </div>
   `;
@@ -1034,12 +1034,12 @@ async function viewTimSf() {
     <div class="card">
       <button class="ghost" id="t-sf-add">+ Tambah anggota SF</button>
       <div style="margin-top:10px">
-      ${usersData.sfMembers.map((m) => `<div class="list-item"><div class="grow">
+      ${usersData.sfMembers.map((m) => `<div class="list-item stack-mobile"><div class="grow">
         <b>${esc(m.name)}</b> <span class="small muted">${esc(m.regency)}</span>
         ${m.active ? '' : '<span class="badge amber">Nonaktif</span>'}
       </div>
-      <button class="ghost small shrink" data-sf-edit="${m.id}">Ubah</button>
-      <button class="danger small shrink" data-sf-del="${m.id}">Hapus</button></div>`).join('') || '<p class="muted">Belum ada anggota SF.</p>'}
+      <div class="list-actions"><button class="ghost small" data-sf-edit="${m.id}">Ubah</button>
+      <button class="danger small" data-sf-del="${m.id}">Hapus</button></div></div>`).join('') || '<p class="muted">Belum ada anggota SF.</p>'}
       </div>
     </div>`;
   bindHeader();
@@ -1123,7 +1123,7 @@ async function viewStok() {
         : `<p class="small muted">Anda Admin Gudang kabupaten <b>${esc(state.user.regency)}</b> — SN dan SF yang tampil hanya kabupaten ini. Database Harga dan master produk berlaku bersama semua kabupaten dan bisa Anda ubah; mutasi stok manual tetap diatur admin utama, Anda input stok lewat upload SN.</p>`}
       <button class="ghost" id="s-product-add">+ Tambah produk</button>
       <div style="margin-top:10px">
-      ${data.products.map((p) => `<div class="list-item"><div class="grow">
+      ${data.products.map((p) => `<div class="list-item stack-mobile"><div class="grow">
         <b>${esc(p.name)}</b>
         <span class="badge ${p.category === 'perdana' ? 'red' : 'blue'}">${esc(p.brand || 'Telkomsel')} · ${esc(p.category)}</span>
         ${p.price > 0 ? '' : '<span class="badge amber">harga belum diatur</span>'}
@@ -1132,10 +1132,10 @@ async function viewStok() {
         <span class="${p.stock <= p.min_stock ? 'warn' : ''}">Stok ${num(p.stock)} pcs</span> ·
         SN tersedia ${num(availCount[p.id] || 0)}${(availByProduct[p.id] || []).length ? ' (' + esc(availByProduct[p.id].join(' · ')) + ')' : ''}</span>
       </div>
-      <button class="ghost small shrink" data-product-detail="${p.id}">Detail</button>
-      ${isAdmin ? `<button class="ghost small shrink" data-stock-adjust="${p.id}">Mutasi</button>` : ''}
-      <button class="ghost small shrink" data-product-edit="${p.id}">Ubah</button>
-      <button class="danger small shrink" data-product-del="${p.id}">Hapus</button></div>`).join('') || '<p class="muted">Belum ada produk. Upload SN dari file akan membuat produk otomatis.</p>'}
+      <div class="list-actions"><button class="ghost small" data-product-detail="${p.id}">Detail</button>
+      ${isAdmin ? `<button class="ghost small" data-stock-adjust="${p.id}">Mutasi</button>` : ''}
+      <button class="ghost small" data-product-edit="${p.id}">Ubah</button>
+      <button class="danger small" data-product-del="${p.id}">Hapus</button></div></div>`).join('') || '<p class="muted">Belum ada produk. Upload SN dari file akan membuat produk otomatis.</p>'}
       </div>
     </div>
     </section>
@@ -1152,11 +1152,11 @@ async function viewStok() {
       <input type="file" id="s-price-file" accept=".xlsx,.xls,.csv">
       <div id="s-price-preview"></div>
       <div style="margin-top:10px">
-      ${data.prices.map((r) => `<div class="list-item"><div class="grow">
+      ${data.prices.map((r) => `<div class="list-item stack-mobile"><div class="grow">
         <b>${esc(r.name)}</b><br><span class="small muted">Jual ${rp(r.price)} · Modal ${rp(r.cost)}</span>
       </div>
-      <button class="ghost small shrink" data-price-edit="${r.id}">Ubah</button>
-      <button class="danger small shrink" data-price-del="${r.id}">Hapus</button></div>`).join('') || '<p class="muted">Database harga masih kosong.</p>'}
+      <div class="list-actions"><button class="ghost small" data-price-edit="${r.id}">Ubah</button>
+      <button class="danger small" data-price-del="${r.id}">Hapus</button></div></div>`).join('') || '<p class="muted">Database harga masih kosong.</p>'}
       </div>
     </div>
     </section>
@@ -1640,13 +1640,13 @@ async function viewPengguna() {
       SF hanya menu Jualan SF (dikaitkan ke anggota SF).</p>
       <button class="ghost" id="u-add">+ Tambah user</button>
       <div style="margin-top:10px">
-      ${data.users.map((u) => `<div class="list-item"><div class="grow">
+      ${data.users.map((u) => `<div class="list-item stack-mobile"><div class="grow">
         <b>${esc(u.name || u.username)}</b> <span class="badge ${(u.role === 'admin' || u.role === 'superadmin') ? 'red' : u.role === 'gudang' ? 'amber' : u.role === 'kasir' ? 'blue' : 'green'}">${esc(ROLE_LABEL[u.role] || u.role)}</span>
         ${u.active ? '' : '<span class="badge amber">Nonaktif</span>'}<br>
         <span class="small muted">@${esc(u.username)}${u.sfName ? ' · SF ' + esc(u.sfName) : ''}${u.regency ? ' · Kabupaten ' + esc(u.regency) : ''}${(u.role === 'kasir' || u.role === 'gudang') && !u.regency ? ' · <span class="warn">kabupaten belum diatur</span>' : ''}</span>
       </div>
-      <button class="ghost small shrink" data-user-edit="${u.id}">Ubah</button>
-      <button class="danger small shrink" data-user-del="${u.id}">Hapus</button></div>`).join('')}
+      <div class="list-actions"><button class="ghost small" data-user-edit="${u.id}">Ubah</button>
+      <button class="danger small" data-user-del="${u.id}">Hapus</button></div></div>`).join('')}
       </div>
     </div>
     <h2>Nama Aplikasi PWA</h2>
