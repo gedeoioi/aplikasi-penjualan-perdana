@@ -920,11 +920,13 @@ function outletSectionHtml(outletsData) {
             ${(outletsData.regencies || []).map((r) => `<option ${r === outletRegency ? 'selected' : ''}>${esc(r)}</option>`).join('')}
           </select>`}
       <p class="small muted">Total outlet tersimpan: <b>${num(outletsData.total)}</b>. Upload Excel/CSV kolom
-      <b>ID | Nama Outlet | Kabupaten | Nama SF</b>. Tidak ada baris yang dilewati — nama sama beda ID/pemilik tetap terpisah,
+      <b>ID | Nama Outlet | Kabupaten | Nama SF | NO RS</b> (NO RS opsional, format lama 4 kolom tetap bisa dan tidak menghapus NO RS tersimpan).
+      NO RS tidak tampil di layar/print, hanya muncul pada laporan penjualan unduhan CSV Kasir/Laporan.
+      Tidak ada baris yang dilewati — nama sama beda ID/pemilik tetap terpisah,
       upload ulang file yang sama tidak membuat dobel. Nama SF yang belum terdaftar otomatis dibuatkan anggota SF.</p>
       <div class="example tablewrap"><table>
-        <tr><th>ID</th><th>Nama Outlet</th><th>Kabupaten</th><th>Nama SF</th></tr>
-        <tr><td>3300014761</td><td>ADI YOGA CELL</td><td>BANGLI</td><td>HAMDAN ARIFIN</td></tr>
+        <tr><th>ID</th><th>Nama Outlet</th><th>Kabupaten</th><th>Nama SF</th><th>NO RS</th></tr>
+        <tr><td>3300014761</td><td>ADI YOGA CELL</td><td>BANGLI</td><td>HAMDAN ARIFIN</td><td>RS-001</td></tr>
       </table></div>
       <label style="margin-top:12px">File outlet (.xlsx/.csv)</label>
       <input type="file" id="t-outlet-file" accept=".xlsx,.xls,.csv">
@@ -977,6 +979,8 @@ function bindOutletSection(outletsData, refresh) {
       <label>Nama Outlet</label><input id="o-name" value="${esc(o.name || '')}">
       <label>Kabupaten</label><input id="o-reg" value="${esc(o.regency || '')}">
       <label>Nama SF</label><input id="o-sf" value="${esc(o.sf_name || '')}">
+      <label>NO RS</label><input id="o-nors" value="${esc(o.no_rs || '')}">
+      <p class="small muted">NO RS hanya muncul pada laporan penjualan unduhan CSV Kasir/Laporan, tidak tampil di layar/print.</p>
       <label>Alamat</label><input id="o-addr" value="${esc(o.address || '')}">
       <div class="row"><button class="primary" id="o-save">Simpan</button>
       <button class="ghost shrink" onclick="document.getElementById('modal-back').remove()">Batal</button></div>`);
@@ -984,7 +988,8 @@ function bindOutletSection(outletsData, refresh) {
       try {
         await api('/api/outlets', { method: 'POST', body: {
           id: o.id || null, externalId: box.querySelector('#o-ext').value, name: box.querySelector('#o-name').value,
-          regency: box.querySelector('#o-reg').value, sfName: box.querySelector('#o-sf').value, address: box.querySelector('#o-addr').value,
+          regency: box.querySelector('#o-reg').value, sfName: box.querySelector('#o-sf').value,
+          noRs: box.querySelector('#o-nors').value, address: box.querySelector('#o-addr').value,
         } });
         closeModal(); toast('Outlet tersimpan.'); refresh();
       } catch (err) { toast(err.message, true); }

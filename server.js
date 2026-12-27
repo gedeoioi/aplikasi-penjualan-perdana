@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS outlets (
   id INTEGER PRIMARY KEY AUTOINCREMENT, external_id TEXT NOT NULL DEFAULT '', name TEXT NOT NULL,
   regency TEXT NOT NULL DEFAULT '', sf_member_id INTEGER REFERENCES sf_members(id),
   sf_name TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '',
+  no_rs TEXT NOT NULL DEFAULT '',
   active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS sales (
   id INTEGER PRIMARY KEY AUTOINCREMENT, visit_group TEXT NOT NULL,
@@ -151,6 +152,15 @@ CREATE TABLE IF NOT EXISTS stock_moves (
   const cols = db.prepare('PRAGMA table_info(stock_moves)').all().map((c) => c.name);
   if (!cols.includes('regency')) {
     db.exec("ALTER TABLE stock_moves ADD COLUMN regency TEXT NOT NULL DEFAULT ''");
+  }
+}
+
+// Migrasi: kolom NO RS pada database outlet. Hanya muncul pada laporan
+// penjualan unduhan CSV Kasir/Laporan, tidak tampil di layar/print.
+{
+  const cols = db.prepare('PRAGMA table_info(outlets)').all().map((c) => c.name);
+  if (!cols.includes('no_rs')) {
+    db.exec("ALTER TABLE outlets ADD COLUMN no_rs TEXT NOT NULL DEFAULT ''");
   }
 }
 
@@ -1381,12 +1391,18 @@ app.post('/api/outlets', requireRole('admin', 'gudang'), (req, res) => {
   if (req.user.role === 'gudang' && member && !sfInRegency(member, req.user.regency)) {
     return err(res, 403, `SF "${sfName}" bukan kabupaten ${req.user.regency}.`);
   }
-  const fields = [clean(b.externalId), name, clean(b.regency), member ? member.id : null, sfName, clean(b.address), b.active === false ? 0 : 1];
+  // NO RS: bila tidak dikirim saat ubah, nilai tersimpan dipertahankan.
+  let noRs = clean(b.noRs);
+  if (id && b.noRs === undefined) {
+    const old = db.prepare('SELECT no_rs FROM outlets WHERE id = ?').get(id);
+    noRs = old ? old.no_rs : '';
+  }
+  const fields = [clean(b.externalId), name, clean(b.regency), member ? member.id : null, sfName, clean(b.address), noRs, b.active === false ? 0 : 1];
   if (id) {
-    db.prepare('UPDATE outlets SET external_id=?,name=?,regency=?,sf_member_id=?,sf_name=?,address=?,active=? WHERE id=?').run(...fields, id);
+    db.prepare('UPDATE outlets SET external_id=?,name=?,regency=?,sf_member_id=?,sf_name=?,address=?,no_rs=?,active=? WHERE id=?').run(...fields, id);
     return res.json({ ok: true, id });
   }
-  const info = db.prepare('INSERT INTO outlets(external_id,name,regency,sf_member_id,sf_name,address,active) VALUES(?,?,?,?,?,?,?)').run(...fields);
+  const info = db.prepare('INSERT INTO outlets(external_id,name,regency,sf_member_id,sf_name,address,no_rs,active) VALUES(?,?,?,?,?,?,?,?)').run(...fields);
   res.json({ ok: true, id: Number(info.lastInsertRowid) });
 });
 app.delete('/api/outlets/:id', requireRole('admin', 'gudang'), (req, res) => {
@@ -1409,6 +1425,7 @@ app.post('/api/upload/outlets', requireRole('admin', 'gudang'), (req, res) => {
       name: ['nama outlet', 'outlet', 'nama'],
       regency: ['kabupaten', 'regency'],
       sf: ['nama sf', 'sf'],
+      noRs: ['no rs', 'no. rs', 'no_rs', 'nors', 'rs'],
     }).records;
   } catch (e) { return err(res, 400, e.message); }
   const scope = req.user.role === 'gudang' ? req.user.regency : '';
@@ -1444,15 +1461,21 @@ app.post('/api/upload/outlets', requireRole('admin', 'gudang'), (req, res) => {
       const same = db.prepare(
         'SELECT * FROM outlets WHERE external_id = ? AND name = ? AND regency = ? AND sf_name = ? ORDER BY id'
       ).all(clean(r.externalId), clean(r.name), clean(r.regency), sfName);
+      const noRs = clean(r.noRs);
       const unlinked = same.find((o) => !o.sf_member_id && memberId);
       if (unlinked) {
-        db.prepare('UPDATE outlets SET sf_member_id = ? WHERE id = ?').run(memberId, unlinked.id);
+        // Kolom NO RS kosong (format lama 4 kolom) tidak menghapus nilai tersimpan.
+        db.prepare('UPDATE outlets SET sf_member_id = ?, no_rs = CASE WHEN ? <> \'\' THEN ? ELSE no_rs END WHERE id = ?')
+          .run(memberId, noRs, noRs, unlinked.id);
         updated++;
       } else if (same.length) {
-        existing++;
+        if (noRs && same[0].no_rs !== noRs) {
+          db.prepare('UPDATE outlets SET no_rs = ? WHERE id = ?').run(noRs, same[0].id);
+          updated++;
+        } else existing++;
       } else {
-        db.prepare('INSERT INTO outlets(external_id,name,regency,sf_member_id,sf_name) VALUES(?,?,?,?,?)')
-          .run(clean(r.externalId), clean(r.name), clean(r.regency), memberId, sfName);
+        db.prepare('INSERT INTO outlets(external_id,name,regency,sf_member_id,sf_name,no_rs) VALUES(?,?,?,?,?,?)')
+          .run(clean(r.externalId), clean(r.name), clean(r.regency), memberId, sfName, noRs);
         inserted++;
       }
     }
@@ -1485,7 +1508,8 @@ app.get('/api/sf/outlets', requireRole('admin', 'sf'), (req, res) => {
   const sfId = resolveSfForUser(req, res); if (!sfId) return;
   const q = clean(req.query.q);
   const rows = db.prepare(
-    `SELECT * FROM outlets WHERE sf_member_id = ? AND active = 1
+    `SELECT id, external_id, name, regency, sf_member_id, sf_name, address, active, created_at
+     FROM outlets WHERE sf_member_id = ? AND active = 1
      AND (? = '' OR name LIKE '%' || ? || '%' OR external_id LIKE '%' || ? || '%')
      ORDER BY name LIMIT 300`
   ).all(sfId, q, q, q);
@@ -1791,10 +1815,12 @@ app.get('/api/kasir/laporan.csv', requireRole('admin', 'kasir', 'gudang'), (req,
       ...shownMethods.map((m) => [`Total ${m}`,
         m === 'Tunai' ? summary.tunai : m === 'Transfer' ? summary.transfer : summary.finpay].map(esc).join(',')),
       '',
-      'Tanggal,Nama SF,Outlet,Kabupaten,Produk,Tipe,Qty,Harga Satuan,Harga Modal Satuan,Total,Total Modal,Metode Pembayaran,SN,MSISDN,Catatan',
+      'Tanggal,Nama SF,Outlet,NO RS,Kabupaten,Produk,Tipe,Qty,Harga Satuan,Harga Modal Satuan,Total,Total Modal,Metode Pembayaran,SN,MSISDN,Catatan',
     ];
+    // NO RS diambil dari database outlet saat unduh (tidak tampil di layar/print).
+    const noRsByOutlet = new Map(db.prepare('SELECT id, no_rs FROM outlets').all().map((o) => [o.id, o.no_rs]));
     for (const s of [...sales].reverse()) {
-      lines.push([s.sale_date, s.sf_name || '', s.outlet_name, s.regency, s.product_name, s.category, s.qty,
+      lines.push([s.sale_date, s.sf_name || '', s.outlet_name, noRsByOutlet.get(s.outlet_id) || '', s.regency, s.product_name, s.category, s.qty,
         s.unit_price, s.unit_cost, s.total, s.qty * s.unit_cost, s.payment_method,
         s.serials.map((x) => x.sn).join(' '), s.serials.map((x) => x.msisdn).filter(Boolean).join(' '), s.note].map(esc).join(','));
     }
