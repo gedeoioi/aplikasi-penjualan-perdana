@@ -470,7 +470,8 @@ app.get('/api/products', requireRole('admin', 'gudang'), (req, res) => {
   const regencies = [...new Set(db.prepare("SELECT regency FROM sf_members WHERE regency <> ''").all().map((r) => r.regency))].sort();
   res.json({ ok: true, products, prices, moves, serialCounts, sfMembers, regency, regencies });
 });
-app.post('/api/products', requireRole('admin'), (req, res) => {
+app.post('/api/products', requireRole('admin', 'gudang'), (req, res) => {
+  if (!requireGudangRegency(req, res)) return;
   const b = req.body;
   const id = b.id ? Number(b.id) : null;
   const name = clean(b.name);
@@ -485,7 +486,7 @@ app.post('/api/products', requireRole('admin'), (req, res) => {
       .run(...fields, id);
   } else {
     const info = db.prepare('INSERT INTO products(name,category,brand,price,cost,stock,min_stock,in_catalog,active) VALUES(?,?,?,?,?,?,?,?,?)')
-      .run(fields[0], fields[1], fields[2], fields[3], fields[4], toInt(b.stock), fields[5], fields[6], fields[7]);
+      .run(fields[0], fields[1], fields[2], fields[3], fields[4], req.user.role === 'admin' ? toInt(b.stock) : 0, fields[5], fields[6], fields[7]);
     productId = Number(info.lastInsertRowid);
   }
   // Harga produk ikut tersimpan ke database harga per nama produk.
@@ -494,7 +495,8 @@ app.post('/api/products', requireRole('admin'), (req, res) => {
     .run(name, toInt(b.price), toInt(b.cost));
   res.json({ ok: true, id: productId });
 });
-app.delete('/api/products/:id', requireRole('admin'), (req, res) => {
+app.delete('/api/products/:id', requireRole('admin', 'gudang'), (req, res) => {
+  if (!requireGudangRegency(req, res)) return;
   db.prepare('DELETE FROM products WHERE id = ?').run(Number(req.params.id));
   res.json({ ok: true });
 });

@@ -756,8 +756,8 @@ async function viewStok() {
           <option value="">Semua kabupaten</option>
           ${(data.regencies || []).map((r) => `<option ${r === stokRegency ? 'selected' : ''}>${esc(r)}</option>`).join('')}
         </select>`
-        : `<p class="small muted">Anda Admin Gudang kabupaten <b>${esc(state.user.regency)}</b> — SN dan SF yang tampil hanya kabupaten ini. Database Harga berlaku bersama semua kabupaten; master produk dan mutasi stok manual diatur admin utama, Anda input stok lewat upload SN.</p>`}
-      ${isAdmin ? '<button class="ghost" id="s-product-add">+ Tambah produk</button>' : ''}
+        : `<p class="small muted">Anda Admin Gudang kabupaten <b>${esc(state.user.regency)}</b> — SN dan SF yang tampil hanya kabupaten ini. Database Harga dan master produk berlaku bersama semua kabupaten dan bisa Anda ubah; mutasi stok manual tetap diatur admin utama, Anda input stok lewat upload SN.</p>`}
+      <button class="ghost" id="s-product-add">+ Tambah produk</button>
       <div style="margin-top:10px">
       ${data.products.map((p) => `<div class="list-item"><div class="grow">
         <span class="badge ${p.category === 'perdana' ? 'red' : 'blue'}">${esc(p.brand || 'Telkomsel')} · ${esc(p.category)}</span>
@@ -767,9 +767,9 @@ async function viewStok() {
         <span class="small ${p.stock <= p.min_stock ? 'warn' : 'muted'}">Stok ${num(p.stock)}</span>
         <span class="small muted">${(availByProduct[p.id] || []).join(' · ')}</span>
       </div>
-      ${isAdmin ? `<button class="ghost small shrink" data-product-edit="${p.id}">Ubah</button>
-      <button class="ghost small shrink" data-stock-adjust="${p.id}">Mutasi</button>
-      <button class="danger small shrink" data-product-del="${p.id}">Hapus</button>` : ''}</div>`).join('') || '<p class="muted">Belum ada produk. Upload SN dari file akan membuat produk otomatis.</p>'}
+      <button class="ghost small shrink" data-product-edit="${p.id}">Ubah</button>
+      ${isAdmin ? `<button class="ghost small shrink" data-stock-adjust="${p.id}">Mutasi</button>` : ''}
+      <button class="danger small shrink" data-product-del="${p.id}">Hapus</button></div>`).join('') || '<p class="muted">Belum ada produk. Upload SN dari file akan membuat produk otomatis.</p>'}
       </div>
     </div>
     <h2>Database Harga</h2>
@@ -891,7 +891,7 @@ async function viewStok() {
         <div><label>Harga modal</label><input id="p-cost" type="number" value="${p.cost || 0}"></div>
       </div>
       <div class="row">
-        ${p.id ? '' : '<div><label>Stok awal</label><input id="p-stock" type="number" value="0"></div>'}
+        ${p.id || !isAdmin ? '' : '<div><label>Stok awal</label><input id="p-stock" type="number" value="0"></div>'}
         <div><label>Stok minimum (peringatan)</label><input id="p-min" type="number" value="${p.min_stock ?? 5}"></div>
       </div>
       <label><input type="checkbox" id="p-catalog" ${p.in_catalog === 0 ? '' : 'checked'} style="width:auto"> Tampil di katalog</label>
