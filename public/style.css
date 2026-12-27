@@ -134,3 +134,34 @@ summary{cursor:pointer;color:var(--muted);font-size:14px;padding:6px 0}
 
 button,input,select,textarea{font-family:inherit}
 .list-item .grow{min-width:0;overflow-wrap:anywhere}
+/* Tema terang: latar cerah, kartu putih, teks gelap, aksen merah tetap.
+   Pilihan tema tersimpan di perangkat (localStorage "tema"). */
+:root[data-theme="light"]{
+  --bg:#f5f7fa; --surface:#ffffff; --surface2:#eef1f6; --border:#d8dee7;
+  --text:#17202e; --muted:#556070; --red:#e4002b; --red-soft:#fde7ec;
+  --green:#1b7a4b; --amber:#8a5a00; --blue:#0b6fa4;
+}
+:root[data-theme="light"] .badge.red{background:#fde7ec;color:#b30024}
+:root[data-theme="light"] .badge.blue{background:#e1f0fb;color:#0b5f8a}
+:root[data-theme="light"] .badge.green{background:#dcf3e6;color:#116b3f}
+:root[data-theme="light"] .badge.amber{background:#fdf0d3;color:#7a5200}
+:root[data-theme="light"] button.danger{background:#fde7ec;color:#b30024}
+:root[data-theme="light"] .chart .fill{background:#c3cad6}
+:root[data-theme="light"] #toast{box-shadow:0 8px 30px rgba(23,32,46,.18)}
+:root[data-theme="light"] #toast.error{color:#b30024}
+:root[data-theme="light"] .modal-back{background:rgba(23,32,46,.45)}
+/* Form login/setup: kartu di tengah layar, header merah besar. */
+.auth-wrap{min-height:calc(100vh - 120px);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:12px 0 24px}
+.auth-card{width:min(420px,100%);background:var(--surface);border:1px solid var(--border);border-radius:16px;overflow:hidden;box-shadow:0 12px 32px rgba(0,0,0,.35)}
+:root[data-theme="light"] .auth-card{box-shadow:0 12px 32px rgba(23,32,46,.14)}
+.auth-head{background:var(--red);color:#fff;text-align:center;padding:26px 16px 22px}
+.auth-head h1{margin:0;font-size:26px;font-weight:700;letter-spacing:3px}
+.auth-head .sub{font-size:12px;color:rgba(255,255,255,.88);margin-top:4px}
+.auth-body{padding:22px}
+.auth-body input{height:48px;margin:4px 0 16px}
+.auth-body label{font-size:13px;font-weight:500}
+.auth-btn{width:100%;height:50px;border-radius:8px;font-size:15px;font-weight:700;letter-spacing:1px}
+.auth-foot{text-align:center;font-size:12px;color:var(--muted);margin:14px 0 0}
+.theme-toggle{display:flex;gap:4px;background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:4px;margin-top:18px}
+.theme-toggle button{border-radius:999px;padding:8px 20px;font-size:13px;background:transparent;color:var(--muted)}
+.theme-toggle button.active{background:var(--red);color:#fff}

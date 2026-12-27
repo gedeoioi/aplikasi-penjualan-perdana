@@ -6,6 +6,32 @@ const $toast = document.getElementById('toast');
 let state = { user: null, needsSetup: false, tab: 'login', turnstile: { enabled: false, siteKey: '' } };
 let token = localStorage.getItem('token') || '';
 
+// ---------- Tema Terang/Gelap (tersimpan di perangkat) ----------
+function currentTheme() {
+  return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+}
+function applyTheme(theme) {
+  const t = theme === 'light' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = t;
+  try { localStorage.setItem('tema', t); } catch (e) { /* abaikan */ }
+  document.querySelectorAll('[data-theme-choice]').forEach((b) =>
+    b.classList.toggle('active', b.dataset.themeChoice === t));
+  const btn = document.getElementById('btn-theme');
+  if (btn) btn.textContent = t === 'light' ? '🌙 Gelap' : '☀️ Terang';
+}
+function themeToggleHtml() {
+  const t = currentTheme();
+  return `<div class="theme-toggle" role="group" aria-label="Pilihan tema">
+    <button type="button" data-theme-choice="light" class="${t === 'light' ? 'active' : ''}">☀️ Terang</button>
+    <button type="button" data-theme-choice="dark" class="${t === 'dark' ? 'active' : ''}">🌙 Gelap</button>
+  </div>`;
+}
+function bindThemeToggle() {
+  document.querySelectorAll('[data-theme-choice]').forEach((b) =>
+    b.addEventListener('click', () => applyTheme(b.dataset.themeChoice)));
+}
+applyTheme(currentTheme());
+
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const rp = (n) => 'Rp' + Number(n || 0).toLocaleString('id-ID');
 const num = (n) => Number(n || 0).toLocaleString('id-ID');
@@ -118,10 +144,13 @@ function headerHtml(sub) {
   return `<header class="top">
     <div style="flex:1"><h1>Aplikasi Perdana & Voucher</h1>
     <div class="sub">${esc(sub || '')}${u ? ` · ${esc(u.name || u.username)} (${esc(ROLE_LABEL[u.role] || u.role)}${u.regency ? ' · ' + esc(u.regency) : ''})` : ''}</div></div>
-    ${u ? '<button class="ghost small shrink" id="btn-logout">Keluar</button>' : ''}
+    ${u ? `<button class="ghost small shrink" id="btn-theme">${currentTheme() === 'light' ? '🌙 Gelap' : '☀️ Terang'}</button>
+    <button class="ghost small shrink" id="btn-logout">Keluar</button>` : ''}
   </header>`;
 }
 function bindHeader() {
+  document.getElementById('btn-theme')?.addEventListener('click', () =>
+    applyTheme(currentTheme() === 'light' ? 'dark' : 'light'));
   document.getElementById('btn-logout')?.addEventListener('click', async () => {
     await api('/api/logout', { method: 'POST' }).catch(() => {});
     token = ''; localStorage.removeItem('token'); state.user = null;
@@ -164,16 +193,26 @@ async function boot() {
 }
 
 // ---------- Setup admin pertama & login ----------
+// Kartu di tengah layar: header merah besar + badan mengikuti tema,
+// tombol pilihan tema Terang/Gelap di bawah kartu.
+function authCardHtml(title, sub, bodyHtml) {
+  return `<div class="auth-wrap">
+    <div class="auth-card">
+      <div class="auth-head"><h1>${esc(title)}</h1><div class="sub">${esc(sub)}</div></div>
+      <div class="auth-body">${bodyHtml}</div>
+    </div>
+    ${themeToggleHtml()}
+  </div>`;
+}
 function viewSetup() {
   $tabbar.hidden = true;
-  $app.innerHTML = `<header class="top"><div><h1>Selamat datang</h1>
-    <div class="sub">Buat akun admin pertama untuk mulai memakai aplikasi.</div></div></header>
-    <div class="card">
+  $app.innerHTML = authCardHtml('BUAT ADMIN', 'Aplikasi Perdana & Voucher', `
       <label>Nama</label><input id="f-name" autocomplete="name" placeholder="Nama admin">
       <label>Username</label><input id="f-username" autocomplete="username" placeholder="admin">
       <label>Password (minimal 8 karakter)</label><input id="f-password" type="password" autocomplete="new-password">
-      <button class="primary block" id="btn-setup">Buat akun admin</button>
-    </div>`;
+      <button class="primary auth-btn" id="btn-setup">BUAT AKUN ADMIN</button>
+      <p class="auth-foot">Buat akun admin pertama untuk mulai memakai aplikasi.</p>`);
+  bindThemeToggle();
   document.getElementById('btn-setup').addEventListener('click', async () => {
     try {
       const data = await api('/api/setup-admin', { method: 'POST', body: {
@@ -197,6 +236,7 @@ function renderTurnstile() {
     turnstileToken = '';
     turnstileWidgetId = window.turnstile.render('#turnstile-box', {
       sitekey: state.turnstile.siteKey,
+      theme: currentTheme(),
       callback: (t) => { turnstileToken = t; },
       'expired-callback': () => { turnstileToken = ''; },
       'error-callback': () => { turnstileToken = ''; },
@@ -213,16 +253,15 @@ function renderTurnstile() {
 function viewLogin() {
   $tabbar.hidden = true;
   turnstileToken = '';
-  $app.innerHTML = `<header class="top"><div><h1>Aplikasi Perdana & Voucher</h1>
-    <div class="sub">Masuk sebagai tim untuk membuka menu.</div></div></header>
-    <div class="card">
-      <label>Username</label><input id="f-username" autocomplete="username">
-      <label>Password</label><input id="f-password" type="password" autocomplete="current-password">
+  $app.innerHTML = authCardHtml('LOGIN', 'Aplikasi Perdana & Voucher', `
+      <label>Username</label><input id="f-username" autocomplete="username" placeholder="Masukkan username">
+      <label>Password</label><input id="f-password" type="password" autocomplete="current-password" placeholder="Masukkan password">
       ${state.turnstile.enabled
-        ? '<div id="turnstile-box" style="margin:4px 0 12px"></div>'
+        ? '<div id="turnstile-box" style="margin:4px 0 16px"></div>'
         : '<p class="small muted">Captcha Cloudflare belum aktif. Admin dapat mengaktifkannya di menu Pengguna → Captcha Cloudflare setelah membuat widget Turnstile di dashboard Cloudflare.</p>'}
-      <button class="primary block" id="btn-do-login">Masuk</button>
-    </div>`;
+      <button class="primary auth-btn" id="btn-do-login">MASUK</button>
+      <p class="auth-foot">Masuk sebagai tim untuk membuka menu.</p>`);
+  bindThemeToggle();
   renderTurnstile();
   const submit = async () => {
     try {
