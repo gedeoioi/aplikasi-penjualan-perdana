@@ -1,3 +1,10 @@
+/* Font Poppins ditanam lokal (subset Latin, self-hosted) agar tidak ada
+   request eksternal saat aplikasi dibuka; fallback font sistem. */
+@font-face{font-family:'Poppins';font-style:normal;font-weight:400;font-display:swap;src:url('fonts/poppins-400.woff2') format('woff2')}
+@font-face{font-family:'Poppins';font-style:normal;font-weight:500;font-display:swap;src:url('fonts/poppins-500.woff2') format('woff2')}
+@font-face{font-family:'Poppins';font-style:normal;font-weight:600;font-display:swap;src:url('fonts/poppins-600.woff2') format('woff2')}
+@font-face{font-family:'Poppins';font-style:normal;font-weight:700;font-display:swap;src:url('fonts/poppins-700.woff2') format('woff2')}
+@font-face{font-family:'Poppins';font-style:normal;font-weight:800;font-display:swap;src:url('fonts/poppins-800.woff2') format('woff2')}
 :root{
   --bg:#101014; --surface:#1a1a21; --surface2:#23232d; --border:#2e2e3a;
   --text:#f2f2f5; --muted:#a7a7b5; --red:#e4002b; --red-soft:#3a0d18;
@@ -7,7 +14,7 @@
 html,body{margin:0;padding:0}
 body{
   background:var(--bg); color:var(--text);
-  font-family:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  font-family:"Poppins",system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
   font-size:16px; line-height:1.45; padding-bottom:84px;
 }
 #app{max-width:980px;margin:0 auto;padding:16px}
@@ -124,3 +131,6 @@ summary{cursor:pointer;color:var(--muted);font-size:14px;padding:6px 0}
 .check-group{display:flex;flex-wrap:wrap;gap:8px 14px;margin:6px 0 8px}
 .check-item{display:flex;align-items:center;gap:7px;color:var(--text);font-size:14px;cursor:pointer}
 .check-item input{width:auto;margin:0;accent-color:var(--red)}
+
+button,input,select,textarea{font-family:inherit}
+.list-item .grow{min-width:0;overflow-wrap:anywhere}
