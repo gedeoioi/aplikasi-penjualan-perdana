@@ -111,3 +111,12 @@ summary{cursor:pointer;color:var(--muted);font-size:14px;padding:6px 0}
 .modal{background:var(--surface);border-radius:18px 18px 0 0;padding:20px;width:100%;max-width:640px;max-height:92vh;overflow:auto}
 @media(min-width:720px){.modal-back{align-items:center}.modal{border-radius:18px}}
 .example{font-size:13px}
+/* Daftar SN ringkas: font lebih kecil dan jarak rapat agar lebih banyak
+   SN terlihat sekaligus; dropdown/pencarian tetap nyaman disentuh. */
+#s-sn-controls label,#s-sn-list label{font-size:12px}
+#s-sn-controls .small,#s-sn-list .small{font-size:12px}
+#s-sn-list .list-item{padding:8px 0;gap:8px}
+#s-sn-list .grow b{font-size:13px}
+#s-sn-list .grow{font-size:13px;line-height:1.35}
+#s-sn-list .badge{font-size:11px;padding:1px 8px}
+#s-sn-list button.small{padding:6px 10px;font-size:12px;border-radius:9px}
