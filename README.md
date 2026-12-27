@@ -8,7 +8,11 @@ Aplikasi web mandiri untuk penjualan perdana & voucher Telkomsel:
 - **Pelanggan** tanpa login hanya melihat katalog dan order via WhatsApp.
 - Database outlet (upload Excel), upload SN per nama SF, dan Database Harga (harga jual & modal otomatis mengikuti nama produk).
 
-Teknologi: Node.js 22+, Express, SQLite bawaan Node (`node:sqlite`). Tanpa build step, tanpa database server terpisah.
+Teknologi: Node.js 22+ atau Bun, Express, SQLite bawaan runtime (`node:sqlite` / `bun:sqlite`). Tanpa build step, tanpa database server terpisah.
+
+> Mau jalan di STB/Raspberry Pi di rumah memakai AzzuraPanel?
+> Lihat [PANDUAN-AZZURAPANEL.md](PANDUAN-AZZURAPANEL.md) — aplikasi ini
+> jalan sebagai aplikasi Bun di panel tersebut (`bun server.js`).
 
 ---
 

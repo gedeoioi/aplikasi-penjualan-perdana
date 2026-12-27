@@ -1,12 +1,38 @@
-// Aplikasi Penjualan Perdana & Voucher Telkomsel — server mandiri untuk VPS.
-// Node.js 22+, Express, SQLite bawaan (node:sqlite). Tanpa build step.
+// Aplikasi Penjualan Perdana & Voucher Telkomsel — server mandiri untuk VPS/STB.
+// Jalan di Node.js 22+ (node:sqlite) dan Bun (bun:sqlite, untuk AzzuraPanel).
+// Express + SQLite bawaan runtime. Tanpa build step.
 'use strict';
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const express = require('express');
 const XLSX = require('xlsx');
-const { DatabaseSync } = require('node:sqlite');
+
+// Lapisan SQLite kecil agar kode yang sama jalan di Node dan Bun.
+// API yang dipakai aplikasi: db.exec(sql) dan db.prepare(sql).get/all/run(...)
+// dengan hasil run berupa { lastInsertRowid, changes }.
+const IS_BUN = typeof Bun !== 'undefined';
+function openDatabase(file) {
+  if (IS_BUN) {
+    const { Database } = require('bun:sqlite');
+    const raw = new Database(file);
+    return {
+      exec: (sql) => raw.exec(sql),
+      prepare: (sql) => {
+        const stmt = raw.query(sql);
+        return {
+          // bun:sqlite mengembalikan null bila tidak ada baris; samakan
+          // dengan node:sqlite yang mengembalikan undefined.
+          get: (...params) => stmt.get(...params) ?? undefined,
+          all: (...params) => stmt.all(...params),
+          run: (...params) => stmt.run(...params),
+        };
+      },
+    };
+  }
+  const { DatabaseSync } = require('node:sqlite');
+  return new DatabaseSync(file);
+}
 
 // ---------- Konfigurasi (.env sederhana) ----------
 const ROOT = __dirname;
@@ -22,7 +48,7 @@ const TZ = 'Asia/Makassar';
 
 // ---------- Database ----------
 fs.mkdirSync(path.join(ROOT, 'data'), { recursive: true });
-const db = new DatabaseSync(path.join(ROOT, 'data', 'aplikasi.db'));
+const db = openDatabase(path.join(ROOT, 'data', 'aplikasi.db'));
 db.exec(`
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
@@ -972,4 +998,4 @@ app.get('*', (req, res) => {
   if (req.path.startsWith('/api/')) return err(res, 404, 'Tidak ditemukan.');
   res.sendFile(path.join(ROOT, 'public', 'index.html'));
 });
-app.listen(PORT, () => console.log(`Aplikasi berjalan di http://localhost:${PORT}`));
+app.listen(PORT, () => console.log(`Aplikasi berjalan di http://localhost:${PORT} (${IS_BUN ? 'Bun' : 'Node.js'})`));
