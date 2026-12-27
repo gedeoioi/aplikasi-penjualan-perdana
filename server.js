@@ -136,6 +136,15 @@ CREATE TABLE IF NOT EXISTS stock_moves (
   }
 }
 
+// Migrasi: kabupaten pada mutasi stok, agar tracking stok masuk/keluar
+// Admin Gudang hanya menampilkan mutasi kabupaten tugasnya.
+{
+  const cols = db.prepare('PRAGMA table_info(stock_moves)').all().map((c) => c.name);
+  if (!cols.includes('regency')) {
+    db.exec("ALTER TABLE stock_moves ADD COLUMN regency TEXT NOT NULL DEFAULT ''");
+  }
+}
+
 // ---------- Helper ----------
 const app = express();
 app.use(express.json({ limit: '30mb' }));
@@ -204,6 +213,54 @@ function requireGudangRegency(req, res) {
   return true;
 }
 const sfInRegency = (member, regency) => !!member && regKey(member.regency) === regKey(regency);
+// Tanggal WITA (YYYY-MM-DD) dari timestamp UTC "YYYY-MM-DD HH:MM:SS" database.
+function witaDateOf(utcText) {
+  const d = new Date(String(utcText || '').replace(' ', 'T') + 'Z');
+  if (Number.isNaN(d.getTime())) return '';
+  return new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+}
+// Tracking stok masuk & keluar: mutasi manual/upload/retur dari stock_moves
+// digabung penjualan dari sales (jenis "penjualan", qty negatif), lengkap
+// tanggal+jam (created_at UTC; frontend menampilkan WITA). Filter tanggal
+// memakai kalender WITA. regency terisi = hanya mutasi/penjualan kabupaten
+// itu (Admin Gudang); kosong = semua (admin utama).
+const MOVE_TYPES = ['masuk', 'keluar', 'opname', 'penjualan', 'retur'];
+function stockTracking({ productId = null, regency = '', from = '', to = '', type = '', limit = 200 } = {}) {
+  const rows = [];
+  if (type !== 'penjualan') {
+    const moves = db.prepare(
+      `SELECT sm.id, sm.product_id, p.name product_name, sm.type, sm.qty, sm.note,
+              sm.regency, sm.created_at
+       FROM stock_moves sm JOIN products p ON p.id = sm.product_id
+       WHERE (? IS NULL OR sm.product_id = ?) AND (? = '' OR sm.type = ?)
+       ORDER BY sm.id DESC`
+    ).all(productId, productId, type, type);
+    for (const m of moves) {
+      if (regency && regKey(m.regency) !== regKey(regency)) continue;
+      rows.push(m);
+    }
+  }
+  if (!type || type === 'penjualan') {
+    const sales = db.prepare(
+      `SELECT s.id, s.product_id, s.product_name, 'penjualan' type, -s.qty qty,
+              s.outlet_name note, m.name sf_name, m.regency sf_regency, s.created_at
+       FROM sales s LEFT JOIN sf_members m ON m.id = s.sf_member_id
+       WHERE (? IS NULL OR s.product_id = ?)
+       ORDER BY s.id DESC`
+    ).all(productId, productId);
+    for (const s of sales) {
+      if (regency && regKey(s.sf_regency) !== regKey(regency)) continue;
+      rows.push({ ...s, regency: s.sf_regency || '', note: [s.sf_name, s.note].filter(Boolean).join(' · ') });
+    }
+  }
+  return rows
+    .filter((r) => {
+      const d = witaDateOf(r.created_at);
+      return (!from || d >= from) && (!to || d <= to);
+    })
+    .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)) || b.id - a.id)
+    .slice(0, limit);
+}
 // Pilihan kabupaten tugas kasir/Admin Gudang: empat kabupaten dasar ditambah
 // kabupaten lain dari database outlet/anggota SF. Satu ejaan per kabupaten
 // (dibandingkan via regKey, ejaan dasar diutamakan).
@@ -483,10 +540,12 @@ app.get('/api/products', requireRole('admin', 'gudang'), (req, res) => {
   const regency = gudangRegency(req); // '' = admin melihat semua
   const products = db.prepare('SELECT * FROM products ORDER BY category, name').all();
   const prices = db.prepare('SELECT * FROM product_prices ORDER BY name').all();
-  // Mutasi stok manual bersama hanya admin utama.
-  const moves = req.user.role === 'admin' ? db.prepare(
-    'SELECT sm.*, p.name product_name FROM stock_moves sm JOIN products p ON p.id = sm.product_id ORDER BY sm.id DESC LIMIT 50'
-  ).all() : [];
+  // Tracking stok masuk & keluar (mutasi + penjualan + retur) dengan tanggal;
+  // Admin Gudang hanya kabupaten tugasnya, admin bisa memfilter kabupaten.
+  const moveType = MOVE_TYPES.includes(clean(req.query.moveType)) ? clean(req.query.moveType) : '';
+  const moves = stockTracking({
+    regency, from: clean(req.query.moveFrom), to: clean(req.query.moveTo), type: moveType, limit: 200,
+  });
   let sfMembers = db.prepare('SELECT * FROM sf_members ORDER BY name').all();
   if (regency) sfMembers = sfMembers.filter((m) => sfInRegency(m, regency));
   const memberIds = new Set(sfMembers.map((m) => m.id));
@@ -496,6 +555,65 @@ app.get('/api/products', requireRole('admin', 'gudang'), (req, res) => {
   if (regency) serialCounts = serialCounts.filter((c) => c.sf_member_id && memberIds.has(c.sf_member_id));
   const regencies = [...new Set(db.prepare("SELECT regency FROM sf_members WHERE regency <> ''").all().map((r) => r.regency))].sort();
   res.json({ ok: true, products, prices, moves, serialCounts, sfMembers, regency, regencies });
+});
+// Detail stok satu produk: ringkasan, rincian per SF (termasuk stok kasir),
+// daftar SN (filter status + cari SN/MSISDN/nama SF, tanggal masuk & terjual),
+// dan tracking stok masuk/keluar produk itu. Admin Gudang hanya kabupatennya;
+// kasir/SF tidak punya akses (termasuk harga modal).
+app.get('/api/products/:id/detail', requireRole('admin', 'gudang'), (req, res) => {
+  if (!requireGudangRegency(req, res)) return;
+  const regency = gudangRegency(req);
+  const product = db.prepare('SELECT * FROM products WHERE id = ?').get(Number(req.params.id));
+  if (!product) return err(res, 404, 'Produk tidak ditemukan.');
+  let serials = db.prepare(
+    `SELECT s.id, s.sn, s.msisdn, s.sf_member_id, s.status, s.created_at,
+            m.name sf_name, m.regency sf_regency,
+            sa.created_at sold_at, sa.sale_date, sa.outlet_name
+     FROM serials s
+     LEFT JOIN sf_members m ON m.id = s.sf_member_id
+     LEFT JOIN sales sa ON sa.id = s.sale_id
+     WHERE s.product_id = ?
+     ORDER BY s.id DESC`
+  ).all(product.id);
+  if (regency) serials = serials.filter((s) => s.sf_member_id && regKey(s.sf_regency) === regKey(regency));
+  const summary = { stock: product.stock, available: 0, sold: 0, out: 0 };
+  const perSfMap = new Map();
+  for (const s of serials) {
+    if (s.status === 'available') summary.available++;
+    else if (s.status === 'sold') summary.sold++;
+    else if (s.status === 'out') summary.out++;
+    const key = s.sf_member_id || 0;
+    if (!perSfMap.has(key)) {
+      perSfMap.set(key, {
+        sfMemberId: s.sf_member_id, sfName: s.sf_name || 'stok kasir',
+        regency: s.sf_regency || '', available: 0, sold: 0, out: 0,
+      });
+    }
+    const row = perSfMap.get(key);
+    if (s.status === 'available') row.available++;
+    else if (s.status === 'sold') row.sold++;
+    else if (s.status === 'out') row.out++;
+  }
+  // Stok pcs global hanya untuk admin semua kabupaten; tampilan per
+  // kabupaten memakai SN tersedia kabupaten itu.
+  if (regency) summary.stock = summary.available;
+  const perSf = [...perSfMap.values()].sort((a, b) =>
+    b.available - a.available || a.sfName.localeCompare(b.sfName));
+  const status = ['available', 'sold', 'out'].includes(clean(req.query.status)) ? clean(req.query.status) : '';
+  const q = clean(req.query.q).toLowerCase();
+  const filtered = serials.filter((s) =>
+    (!status || s.status === status) &&
+    (!q || s.sn.toLowerCase().includes(q) || (s.msisdn || '').toLowerCase().includes(q) ||
+      (s.sf_name || '').toLowerCase().includes(q)));
+  const moveType = MOVE_TYPES.includes(clean(req.query.moveType)) ? clean(req.query.moveType) : '';
+  const moves = stockTracking({
+    productId: product.id, regency,
+    from: clean(req.query.moveFrom), to: clean(req.query.moveTo), type: moveType, limit: 200,
+  });
+  res.json({
+    ok: true, product, regency, summary, perSf,
+    serials: filtered.slice(0, 500), serialTotal: filtered.length, moves,
+  });
 });
 app.post('/api/products', requireRole('admin', 'gudang'), (req, res) => {
   if (!requireGudangRegency(req, res)) return;
@@ -726,6 +844,7 @@ app.post('/api/upload/serials-file', requireRole('admin', 'gudang'), (req, res) 
   db.exec('BEGIN');
   try {
     const byProduct = {};
+    const moveGroups = new Map(); // "productId|kabupaten" -> qty, untuk tracking per kabupaten
     for (const r of okRows) {
       const { product, created } = findOrCreateProduct(r.name, !!r.msisdn);
       if (created) createdProducts.push(product.name);
@@ -733,12 +852,18 @@ app.post('/api/upload/serials-file', requireRole('admin', 'gudang'), (req, res) 
       db.prepare('INSERT INTO serials(product_id,sn,msisdn,sf_member_id) VALUES(?,?,?,?)')
         .run(p.id, r.sn, r.msisdn, r.sfMemberId);
       byProduct[p.id] = (byProduct[p.id] || 0) + 1;
+      const member = r.sfMemberId ? db.prepare('SELECT regency FROM sf_members WHERE id = ?').get(r.sfMemberId) : null;
+      const key = p.id + '|' + (member ? member.regency : '');
+      moveGroups.set(key, (moveGroups.get(key) || 0) + 1);
       inserted++;
     }
     for (const [pid, qty] of Object.entries(byProduct)) {
       db.prepare('UPDATE products SET stock = stock + ? WHERE id = ?').run(qty, Number(pid));
-      db.prepare('INSERT INTO stock_moves(product_id,type,qty,note,user_id) VALUES(?,?,?,?,?)')
-        .run(Number(pid), 'masuk', qty, 'Upload SN dari file', req.user.id);
+    }
+    for (const [key, qty] of moveGroups) {
+      const [pid, moveRegency] = key.split('|');
+      db.prepare('INSERT INTO stock_moves(product_id,type,qty,note,user_id,regency) VALUES(?,?,?,?,?,?)')
+        .run(Number(pid), 'masuk', qty, 'Upload SN dari file', req.user.id, moveRegency);
     }
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
@@ -799,8 +924,8 @@ app.post('/api/upload/serials-manual', requireRole('admin', 'gudang'), (req, res
     }
     if (okRows.length) {
       db.prepare('UPDATE products SET stock = stock + ? WHERE id = ?').run(okRows.length, productId);
-      db.prepare('INSERT INTO stock_moves(product_id,type,qty,note,user_id) VALUES(?,?,?,?,?)')
-        .run(productId, 'masuk', okRows.length, 'Upload SN manual', req.user.id);
+      db.prepare('INSERT INTO stock_moves(product_id,type,qty,note,user_id,regency) VALUES(?,?,?,?,?,?)')
+        .run(productId, 'masuk', okRows.length, 'Upload SN manual', req.user.id, member ? member.regency : '');
     }
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
@@ -1065,11 +1190,18 @@ function assertCanEditVisit(req, visit) {
     if (visit[0].sale_date !== todayWita()) throw new Error('Penjualan hari sebelumnya sudah terkunci. Hubungi admin untuk koreksi.');
   }
 }
-function releaseVisit(visit) {
+function releaseVisit(visit, userId = null) {
   for (const s of visit) {
     const serials = db.prepare('SELECT id FROM serials WHERE sale_id = ?').all(s.id);
     for (const ser of serials) db.prepare("UPDATE serials SET status = 'available', sale_id = NULL WHERE id = ?").run(ser.id);
     db.prepare('UPDATE products SET stock = stock + ? WHERE id = ?').run(serials.length, s.product_id);
+    // Tracking: SN kembali tersedia tercatat sebagai retur bertanggal.
+    if (serials.length && s.product_id) {
+      const member = s.sf_member_id ? db.prepare('SELECT regency FROM sf_members WHERE id = ?').get(s.sf_member_id) : null;
+      db.prepare('INSERT INTO stock_moves(product_id,type,qty,note,user_id,regency) VALUES(?,?,?,?,?,?)')
+        .run(s.product_id, 'retur', serials.length, `Retur penjualan ${s.outlet_name || ''}`.trim(), userId,
+          member ? member.regency : (s.regency || ''));
+    }
     db.prepare('DELETE FROM sales WHERE id = ?').run(s.id);
   }
 }
@@ -1082,7 +1214,7 @@ app.put('/api/sf/sales/:group', requireRole('admin', 'sf'), (req, res) => {
     const priceOverrides = {};
     for (const r of visit) priceOverrides[r.product_id] = { unitPrice: r.unit_price, unitCost: r.unit_cost };
     db.exec('BEGIN');
-    releaseVisit(visit);
+    releaseVisit(visit, req.user.id);
     const result = recordSfSale(req.user, sfId, Number(req.body.outletId), req.body.items, method, clean(req.body.note), priceOverrides);
     // Pertahankan tanggal asal bila admin mengoreksi penjualan lama.
     if (visit[0].sale_date !== todayWita()) {
@@ -1097,7 +1229,7 @@ app.delete('/api/sf/sales/:group', requireRole('admin', 'sf'), (req, res) => {
     const visit = loadVisit(req.params.group);
     assertCanEditVisit(req, visit);
     db.exec('BEGIN');
-    releaseVisit(visit);
+    releaseVisit(visit, req.user.id);
     db.exec('COMMIT');
     res.json({ ok: true });
   } catch (e) { try { db.exec('ROLLBACK'); } catch (_) {} return err(res, 400, e.message); }

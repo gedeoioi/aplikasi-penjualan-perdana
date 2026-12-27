@@ -42,6 +42,40 @@ function payBadge(method) {
   const cls = method === 'Transfer' ? 'blue' : method === 'Finpay' ? 'amber' : 'green';
   return `<span class="badge ${cls}">${esc(method)}</span>`;
 }
+// Timestamp database tersimpan UTC; tampilkan tanggal+jam WITA.
+function fmtWita(utcText) {
+  if (!utcText) return '-';
+  const d = new Date(String(utcText).replace(' ', 'T') + 'Z');
+  if (Number.isNaN(d.getTime())) return esc(utcText);
+  return new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Makassar', day: 'numeric', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', hour12: false,
+  }).format(d).replace(',', '') + ' WITA';
+}
+const MOVE_LABEL = { masuk: 'Masuk', keluar: 'Keluar', opname: 'Opname', penjualan: 'Penjualan', retur: 'Retur' };
+function moveBadge(type) {
+  const cls = type === 'masuk' || type === 'retur' ? 'green' : type === 'penjualan' || type === 'keluar' ? 'red' : 'amber';
+  return `<span class="badge ${cls}">${esc(MOVE_LABEL[type] || type)}</span>`;
+}
+function moveRowsHtml(moves, showProduct) {
+  if (!moves.length) return '<p class="muted">Tidak ada mutasi pada filter ini.</p>';
+  return moves.map((m) => `<div class="list-item"><div class="grow">
+    ${moveBadge(m.type)} <b>${m.qty > 0 ? '+' : ''}${num(m.qty)}</b>${showProduct ? ' · ' + esc(m.product_name) : ''}
+    ${m.note ? `<span class="small muted">· ${esc(m.note)}</span>` : ''}<br>
+    <span class="small muted">${fmtWita(m.created_at)}${m.regency ? ' · ' + esc(m.regency) : ''}</span>
+  </div></div>`).join('');
+}
+function moveFilterHtml(prefix, f) {
+  return `<div class="row">
+    <div><label>Dari tanggal</label><input type="date" id="${prefix}-from" value="${esc(f.from)}"></div>
+    <div><label>Sampai tanggal</label><input type="date" id="${prefix}-to" value="${esc(f.to)}"></div>
+    <div><label>Jenis mutasi</label><select id="${prefix}-type">
+      <option value="">Semua jenis</option>
+      ${Object.entries(MOVE_LABEL).map(([v, l]) => `<option value="${v}" ${f.type === v ? 'selected' : ''}>${l}</option>`).join('')}
+    </select></div>
+    <button class="ghost shrink" id="${prefix}-apply" style="align-self:flex-end;margin-bottom:12px">Terapkan</button>
+  </div>`;
+}
 function downloadText(filename, text, type = 'text/csv') {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob(['﻿' + text], { type: type + ';charset=utf-8' }));
@@ -740,14 +774,20 @@ async function viewTimSf() {
 
 // ---------- Stok (admin & Admin Gudang): produk, database harga, SN ----------
 let stokRegency = '';
+let moveFilter = { from: '', to: '', type: '' };
 async function viewStok() {
-  const data = await api('/api/products?regency=' + encodeURIComponent(stokRegency));
+  const data = await api('/api/products?regency=' + encodeURIComponent(stokRegency) +
+    '&moveFrom=' + encodeURIComponent(moveFilter.from) +
+    '&moveTo=' + encodeURIComponent(moveFilter.to) +
+    '&moveType=' + encodeURIComponent(moveFilter.type));
   const isAdmin = state.user.role === 'admin';
   const usersData = { sfMembers: data.sfMembers || [] };
   const sfName = (id) => id ? (usersData.sfMembers.find((m) => m.id === id)?.name || 'SF #' + id) : 'stok kasir';
   const availByProduct = {};
+  const availCount = {};
   for (const c of data.serialCounts) {
     (availByProduct[c.product_id] = availByProduct[c.product_id] || []).push(`${sfName(c.sf_member_id)}: ${num(c.c)}`);
+    availCount[c.product_id] = (availCount[c.product_id] || 0) + c.c;
   }
   $app.innerHTML = headerHtml('Stok') + `
     <h2>Produk & stok${data.regency ? ' · ' + esc(data.regency) : ''}</h2>
@@ -760,15 +800,17 @@ async function viewStok() {
       <button class="ghost" id="s-product-add">+ Tambah produk</button>
       <div style="margin-top:10px">
       ${data.products.map((p) => `<div class="list-item"><div class="grow">
+        <b>${esc(p.name)}</b>
         <span class="badge ${p.category === 'perdana' ? 'red' : 'blue'}">${esc(p.brand || 'Telkomsel')} · ${esc(p.category)}</span>
         ${p.price > 0 ? '' : '<span class="badge amber">harga belum diatur</span>'}
         ${p.in_catalog && p.price > 0 ? '' : '<span class="badge">tidak di katalog</span>'}<br>
-        <b>${esc(p.name)}</b> · Jual <span class="price">${rp(p.price)}</span> · Modal ${rp(p.cost)}<br>
-        <span class="small ${p.stock <= p.min_stock ? 'warn' : 'muted'}">Stok ${num(p.stock)}</span>
-        <span class="small muted">${(availByProduct[p.id] || []).join(' · ')}</span>
+        <span class="small muted">Jual <span class="price">${rp(p.price)}</span> · Modal ${rp(p.cost)} ·
+        <span class="${p.stock <= p.min_stock ? 'warn' : ''}">Stok ${num(p.stock)} pcs</span> ·
+        SN tersedia ${num(availCount[p.id] || 0)}${(availByProduct[p.id] || []).length ? ' (' + esc(availByProduct[p.id].join(' · ')) + ')' : ''}</span>
       </div>
-      <button class="ghost small shrink" data-product-edit="${p.id}">Ubah</button>
+      <button class="ghost small shrink" data-product-detail="${p.id}">Detail</button>
       ${isAdmin ? `<button class="ghost small shrink" data-stock-adjust="${p.id}">Mutasi</button>` : ''}
+      <button class="ghost small shrink" data-product-edit="${p.id}">Ubah</button>
       <button class="danger small shrink" data-product-del="${p.id}">Hapus</button></div>`).join('') || '<p class="muted">Belum ada produk. Upload SN dari file akan membuat produk otomatis.</p>'}
       </div>
     </div>
@@ -835,20 +877,89 @@ async function viewStok() {
       <label>Cari SN / MSISDN</label><input id="s-sn-q" placeholder="Enter untuk cari">
       <div id="s-sn-list"><p class="muted">Memuat…</p></div>
     </div>
-    ${isAdmin ? `<div class="card"><h3 style="margin-top:0">Riwayat mutasi stok</h3>
-      ${data.moves.map((m) => `<div class="list-item"><div class="grow">
-        <b>${esc(m.product_name)}</b> · ${esc(m.type)} ${m.qty > 0 ? '+' : ''}${num(m.qty)}<br>
-        <span class="small muted">${esc(m.created_at)} UTC · ${esc(m.note)}</span>
-      </div></div>`).join('') || '<p class="muted">Belum ada mutasi.</p>'}
-    </div>` : ''}`;
+    <h2>Riwayat mutasi stok</h2>
+    <div class="card">
+      <p class="small muted">Tracking stok masuk & keluar${data.regency ? ' kabupaten ' + esc(data.regency) : ''}:
+      upload SN, mutasi manual, opname, penjualan, dan retur — lengkap tanggal dan jam WITA.</p>
+      ${moveFilterHtml('mv', moveFilter)}
+      ${moveRowsHtml(data.moves || [], true)}
+    </div>`;
   bindHeader();
   document.getElementById('s-regency')?.addEventListener('change', (e) => { stokRegency = e.target.value; viewStok(); });
+  document.getElementById('mv-apply')?.addEventListener('click', () => {
+    moveFilter = {
+      from: document.getElementById('mv-from').value,
+      to: document.getElementById('mv-to').value,
+      type: document.getElementById('mv-type').value,
+    };
+    viewStok();
+  });
+  // Detail stok satu produk: semua data stok SF + SN + tracking bertanggal.
+  const productDetail = async (productId, f = { status: '', q: '', from: '', to: '', type: '' }) => {
+    const d = await api('/api/products/' + productId + '/detail?regency=' + encodeURIComponent(stokRegency) +
+      '&status=' + encodeURIComponent(f.status) + '&q=' + encodeURIComponent(f.q) +
+      '&moveFrom=' + encodeURIComponent(f.from) + '&moveTo=' + encodeURIComponent(f.to) +
+      '&moveType=' + encodeURIComponent(f.type));
+    const p = d.product, s = d.summary;
+    const statusBadge = (st) => st === 'available' ? '<span class="badge green">tersedia</span>'
+      : st === 'sold' ? '<span class="badge red">terjual</span>' : '<span class="badge amber">keluar</span>';
+    const box = modal(`<h3 style="margin-top:0">Detail stok · ${esc(p.name)}</h3>
+      <p class="small muted">${esc(p.brand || 'Telkomsel')} · ${esc(p.category)} · Jual ${rp(p.price)} · Modal ${rp(p.cost)}${d.regency ? ' · Kabupaten ' + esc(d.regency) : ''}</p>
+      <div class="grid cols4">
+        <div class="stat"><div class="label">Stok pcs</div><div class="value">${num(s.stock)}</div></div>
+        <div class="stat"><div class="label">SN tersedia</div><div class="value">${num(s.available)}</div></div>
+        <div class="stat"><div class="label">Terjual</div><div class="value">${num(s.sold)}</div></div>
+        <div class="stat"><div class="label">Keluar</div><div class="value">${num(s.out)}</div></div>
+      </div>
+      <h3>Stok per SF</h3>
+      ${d.perSf.map((r) => `<div class="list-item"><div class="grow">
+        <b>${esc(r.sfName)}</b>${r.regency ? ' <span class="small muted">· ' + esc(r.regency) + '</span>' : ''}<br>
+        <span class="small muted">Tersedia ${num(r.available)} · Terjual ${num(r.sold)} · Keluar ${num(r.out)}</span>
+      </div></div>`).join('') || '<p class="muted">Belum ada SN untuk produk ini.</p>'}
+      <h3>Data SN (${num(d.serialTotal)})</h3>
+      <div class="row">
+        <div><label>Status</label><select id="d-status">
+          <option value="">Semua status</option>
+          <option value="available" ${f.status === 'available' ? 'selected' : ''}>Tersedia</option>
+          <option value="sold" ${f.status === 'sold' ? 'selected' : ''}>Terjual</option>
+          <option value="out" ${f.status === 'out' ? 'selected' : ''}>Keluar</option>
+        </select></div>
+        <div><label>Cari SN / MSISDN / nama SF</label><input id="d-q" value="${esc(f.q)}" placeholder="Enter untuk cari"></div>
+        <button class="ghost shrink" id="d-sn-apply" style="align-self:flex-end;margin-bottom:12px">Cari</button>
+      </div>
+      <div style="max-height:320px;overflow:auto">
+      ${d.serials.map((r) => `<div class="list-item"><div class="grow">
+        <b>${esc(r.sn)}</b>${r.msisdn ? ' · ' + esc(r.msisdn) : ''} ${statusBadge(r.status)}<br>
+        <span class="small muted">${esc(r.sf_name || 'stok kasir')}${r.sf_regency ? ' · ' + esc(r.sf_regency) : ''} ·
+        Masuk ${fmtWita(r.created_at)}${r.status === 'sold' ? ' · Terjual ' + fmtWita(r.sold_at) + (r.outlet_name ? ' di ' + esc(r.outlet_name) : '') : ''}</span>
+      </div></div>`).join('') || '<p class="muted">Tidak ada SN pada filter ini.</p>'}
+      </div>
+      <h3>Tracking stok masuk & keluar</h3>
+      ${moveFilterHtml('d-mv', f)}
+      <div style="max-height:320px;overflow:auto">${moveRowsHtml(d.moves || [], false)}</div>
+      <div class="row" style="margin-top:12px">
+        <button class="ghost shrink" onclick="document.getElementById('modal-back').remove()">Tutup</button></div>`);
+    const reload = (patch) => productDetail(productId, { ...f, ...patch }).catch((e) => toast(e.message, true));
+    box.querySelector('#d-sn-apply').addEventListener('click', () => reload({
+      status: box.querySelector('#d-status').value, q: box.querySelector('#d-q').value,
+    }));
+    box.querySelector('#d-q').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') reload({ status: box.querySelector('#d-status').value, q: e.target.value });
+    });
+    box.querySelector('#d-mv-apply').addEventListener('click', () => reload({
+      from: box.querySelector('#d-mv-from').value,
+      to: box.querySelector('#d-mv-to').value,
+      type: box.querySelector('#d-mv-type').value,
+    }));
+  };
+  $app.querySelectorAll('[data-product-detail]').forEach((b) => b.addEventListener('click', () =>
+    productDetail(b.dataset.productDetail).catch((e) => toast(e.message, true))));
   const loadSerials = async (q = '') => {
     const d = await api('/api/serials?regency=' + encodeURIComponent(stokRegency) + '&q=' + encodeURIComponent(q));
     document.getElementById('s-sn-list').innerHTML = d.serials.map((s) => `<div class="list-item">
       <input type="checkbox" class="sn-check" value="${s.id}" ${s.status === 'available' ? '' : 'disabled'} style="width:auto;margin:0">
       <div class="grow"><b>${esc(s.sn)}</b>${s.msisdn ? ' · ' + esc(s.msisdn) : ''}<br>
-      <span class="small muted">${esc(s.product_name)} · ${esc(s.sf_name || 'stok kasir')}</span>
+      <span class="small muted">${esc(s.product_name)} · ${esc(s.sf_name || 'stok kasir')} · Masuk ${fmtWita(s.created_at)}</span>
       <span class="badge ${s.status === 'available' ? 'green' : s.status === 'sold' ? 'red' : 'amber'}">${s.status === 'available' ? 'tersedia' : s.status === 'sold' ? 'terjual' : 'keluar'}</span></div>
       ${s.status === 'available' ? `<button class="danger small shrink" data-sn-del="${s.id}">Hapus</button>` : ''}
     </div>`).join('') + `

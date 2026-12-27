@@ -9,6 +9,7 @@ Aplikasi web mandiri untuk penjualan perdana & voucher Telkomsel:
 - **SF** hanya menu Jualan SF: input penjualan per outlet (multi-produk, pilih SN, Tunai/Transfer/Finpay), edit/hapus di hari yang sama.
 - **Pelanggan** tanpa login hanya melihat katalog dan order via WhatsApp.
 - Database outlet (upload Excel), upload SN per nama SF, dan Database Harga (harga jual & modal otomatis mengikuti nama produk).
+- **Menu Stok ringkas + Detail produk**: daftar produk satu panel ringkas (nama, brand/kategori, harga jual & modal, SN tersedia dan pemegangnya, stok pcs) dengan tombol Detail/Mutasi/Ubah/Hapus. Detail membuka semua data stok SF produk itu (ringkasan, rincian per SF termasuk stok kasir, daftar SN filter status Semua/Tersedia/Terjual/Keluar dan pencarian SN/MSISDN/nama SF). **Tracking stok bertanggal**: tiap SN menampilkan tanggal+jam masuk dan terjual; riwayat mutasi di Detail dan menu Stok menampilkan tanggal+jam WITA tiap stok masuk/keluar/opname/penjualan/retur dengan filter dari–sampai tanggal dan jenis mutasi. Admin Gudang hanya melihat data kabupaten tugasnya.
 
 Teknologi: Node.js 22+ atau Bun, Express, SQLite bawaan runtime (`node:sqlite` / `bun:sqlite`). Tanpa build step, tanpa database server terpisah.
 
