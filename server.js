@@ -204,6 +204,20 @@ function requireGudangRegency(req, res) {
   return true;
 }
 const sfInRegency = (member, regency) => !!member && regKey(member.regency) === regKey(regency);
+// Pilihan kabupaten tugas kasir/Admin Gudang: empat kabupaten dasar ditambah
+// kabupaten lain dari database outlet/anggota SF. Satu ejaan per kabupaten
+// (dibandingkan via regKey, ejaan dasar diutamakan).
+const BASE_REGENCIES = ['Gianyar', 'Karangasem', 'Bangli', 'Klungkung'];
+function regencyOptions() {
+  const seen = new Map();
+  for (const r of BASE_REGENCIES) seen.set(regKey(r), r);
+  const extra = [
+    ...db.prepare("SELECT DISTINCT regency FROM outlets WHERE regency <> ''").all(),
+    ...db.prepare("SELECT DISTINCT regency FROM sf_members WHERE regency <> ''").all(),
+  ].map((r) => clean(r.regency)).filter(Boolean).sort((a, b) => a.localeCompare(b));
+  for (const r of extra) if (!seen.has(regKey(r))) seen.set(regKey(r), r);
+  return [...seen.values()];
+}
 function startSession(res, userId) {
   const token = newToken();
   db.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)')
@@ -380,20 +394,33 @@ app.get('/api/users', requireRole('admin'), (req, res) => {
     `SELECT u.*, m.name sf_name FROM users u LEFT JOIN sf_members m ON m.id = u.sf_member_id ORDER BY u.role, u.username`
   ).all().map((u) => ({ ...publicUser(u), sfName: u.sf_name || '' }));
   const sfMembers = db.prepare('SELECT * FROM sf_members ORDER BY name').all();
-  res.json({ ok: true, users, sfMembers });
+  res.json({ ok: true, users, sfMembers, regencies: regencyOptions() });
 });
 app.post('/api/users', requireRole('admin'), (req, res) => {
   const b = req.body;
   const id = b.id ? Number(b.id) : null;
   const username = clean(b.username), name = clean(b.name) || username, role = clean(b.role);
   const sfMemberId = b.sfMemberId ? Number(b.sfMemberId) : null;
-  const regency = clean(b.regency);
+  let regency = clean(b.regency);
   const active = b.active === false ? 0 : 1;
   if (!username || !['admin', 'gudang', 'kasir', 'sf'].includes(role)) return err(res, 400, 'Username dan role wajib benar.');
   if (role === 'sf' && !sfMemberId) return err(res, 400, 'Role SF wajib dikaitkan ke anggota SF.');
   if (role === 'kasir' || role === 'gudang') {
     const label = role === 'kasir' ? 'kasir' : 'Admin Gudang';
     if (!regency) return err(res, 400, `Role ${label} wajib punya kabupaten tugas.`);
+    // Kabupaten harus dari daftar pilihan yang sama dengan dropdown;
+    // ejaan kanonis daftar yang disimpan. Kabupaten lama user yang sedang
+    // diubah tetap diterima walau tidak ada di daftar.
+    const options = regencyOptions();
+    const match = options.find((r) => regKey(r) === regKey(regency));
+    if (match) regency = match;
+    else {
+      const existing = id ? db.prepare('SELECT regency FROM users WHERE id = ?').get(id) : null;
+      if (!existing || regKey(existing.regency) !== regKey(regency)) {
+        return err(res, 400, `Kabupaten tugas ${label} harus dipilih dari daftar: ${options.join(', ')}.`);
+      }
+      regency = clean(existing.regency);
+    }
     if (active) {
       const clash = db.prepare('SELECT id, regency FROM users WHERE role = ? AND active = 1 AND id IS NOT ?')
         .all(role, id).find((u) => regKey(u.regency) === regKey(regency));

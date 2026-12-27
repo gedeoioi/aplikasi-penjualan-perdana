@@ -120,7 +120,10 @@ Ikuti petunjuknya (pilih redirect HTTP → HTTPS). Sertifikat diperpanjang otoma
    **Penting:** format kolom SN & MSISDN di Excel sebagai **Text** sebelum mengetik/menempel,
    supaya tidak berubah jadi notasi ilmiah seperti `8,9621E+18`.
 6. Menu **Pengguna**: buat akun Admin Gudang per kabupaten, kasir per kabupaten, dan akun SF
-   (dikaitkan ke anggota SF). Bagikan domain aplikasi ke tim;
+   (dikaitkan ke anggota SF). Kabupaten tugas Admin Gudang/kasir dipilih dari dropdown
+   (Gianyar, Karangasem, Bangli, Klungkung, ditambah kabupaten lain dari database
+   outlet/anggota SF); kabupaten yang sudah dipegang user aktif lain dengan role sama
+   ditandai dan tidak bisa dipilih. Bagikan domain aplikasi ke tim;
    mereka masuk lewat tombol **Masuk sebagai tim**.
 
 ## 9. Backup database

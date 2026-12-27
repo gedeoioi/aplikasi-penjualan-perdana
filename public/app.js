@@ -1098,10 +1098,17 @@ async function viewPengguna() {
         <option value="">— Pilih anggota SF —</option>
         ${data.sfMembers.map((m) => `<option value="${m.id}" ${m.id === u.sfMemberId ? 'selected' : ''}>${esc(m.name)}${m.regency ? ' · ' + esc(m.regency) : ''}</option>`).join('')}
       </select></div>
-      <div id="u-reg-wrap"><label id="u-reg-label">Kabupaten tugas</label><input id="u-reg" value="${esc(u.regency || '')}" placeholder="Gianyar / Karangasem / Bangli / Klungkung"></div>
+      <div id="u-reg-wrap"><label id="u-reg-label">Kabupaten tugas</label><select id="u-reg"></select></div>
       <label><input type="checkbox" id="u-active" ${u.active === false ? '' : 'checked'} style="width:auto"> Aktif</label>
       <div class="row" style="margin-top:10px"><button class="primary" id="u-save">Simpan</button>
       <button class="ghost shrink" onclick="document.getElementById('modal-back').remove()">Batal</button></div>`);
+    // Dropdown kabupaten tugas (kasir/Admin Gudang): pilihan dari server,
+    // kabupaten yang sudah dipegang user aktif lain dengan role sama
+    // ditandai dan tidak bisa dipilih.
+    const regKeyUi = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const regOptions = [...(data.regencies || [])];
+    if (u.regency && !regOptions.some((r) => regKeyUi(r) === regKeyUi(u.regency))) regOptions.push(u.regency);
+    let regValue = u.regency || '';
     const sync = () => {
       const role = box.querySelector('#u-role').value;
       box.querySelector('#u-sf-wrap').style.display = role === 'sf' ? '' : 'none';
@@ -1109,6 +1116,18 @@ async function viewPengguna() {
       box.querySelector('#u-reg-label').textContent = role === 'gudang'
         ? 'Kabupaten tugas Admin Gudang (satu gudang aktif per kabupaten)'
         : 'Kabupaten tugas kasir (satu kasir aktif per kabupaten)';
+      const sel = box.querySelector('#u-reg');
+      if (sel.value) regValue = sel.value;
+      const taken = new Map(data.users
+        .filter((x) => x.role === role && x.active && x.id !== u.id && x.regency)
+        .map((x) => [regKeyUi(x.regency), x]));
+      sel.innerHTML = '<option value="">— Pilih kabupaten —</option>' + regOptions.map((r) => {
+        const holder = taken.get(regKeyUi(r));
+        const label = holder
+          ? `${r} — sudah ada ${role === 'gudang' ? 'Admin Gudang' : 'kasir'} aktif`
+          : r;
+        return `<option value="${esc(r)}" ${regKeyUi(r) === regKeyUi(regValue) ? 'selected' : ''} ${holder ? 'disabled' : ''}>${esc(label)}</option>`;
+      }).join('');
     };
     box.querySelector('#u-role').addEventListener('change', sync);
     sync();
