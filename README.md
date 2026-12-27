@@ -3,6 +3,7 @@
 Aplikasi web mandiri untuk penjualan perdana & voucher Telkomsel:
 
 - **Admin** membuka semua menu: Beranda, Kasir, Tim SF, Jualan SF, Katalog, Stok, Pengguna.
+- **Admin Gudang** hanya menu Stok & Outlet: input/setting produk dan stok (masuk/keluar/opname), upload SN per SF, Database Harga jual & modal, dan data outlet (upload database outlet, tambah/ubah/hapus). Tanpa Beranda omzet, Kasir, Jualan SF, rekap Tim SF, Pengguna, dan pengaturan toko — batasannya ditegakkan di server.
 - **Kasir** hanya menu Kasir: riwayat transaksi SF di kabupaten tugasnya (jumlah transaksi, qty, uang Tunai/Transfer/Finpay) dan tombol **Unduh laporan penjualan** (CSV untuk Excel sesuai kabupaten + filter aktif, dengan ringkasan total per metode pembayaran).
 - **SF** hanya menu Jualan SF: input penjualan per outlet (multi-produk, pilih SN, Tunai/Transfer/Finpay), edit/hapus di hari yang sama.
 - **Pelanggan** tanpa login hanya melihat katalog dan order via WhatsApp.
@@ -117,7 +118,7 @@ Ikuti petunjuknya (pilih redirect HTTP → HTTPS). Sertifikat diperpanjang otoma
    Nama SF kosong = stok kasir).
    **Penting:** format kolom SN & MSISDN di Excel sebagai **Text** sebelum mengetik/menempel,
    supaya tidak berubah jadi notasi ilmiah seperti `8,9621E+18`.
-6. Menu **Pengguna**: buat akun kasir per kabupaten dan akun SF
+6. Menu **Pengguna**: buat akun Admin Gudang, kasir per kabupaten, dan akun SF
    (dikaitkan ke anggota SF). Bagikan domain aplikasi ke tim;
    mereka masuk lewat tombol **Masuk sebagai tim**.
 
@@ -169,7 +170,7 @@ Data di aplikasi Muse tidak berpindah otomatis, tetapi file yang sama bisa diupl
 2. **Harga**: isi Database Harga (manual/upload) sesuai harga yang dipakai sekarang.
 3. **SN**: upload ulang file SN yang sama di menu Stok. SN yang sudah terjual di aplikasi lama
    sebaiknya tidak diupload lagi agar tidak terjual dobel — upload hanya SN yang masih tersedia.
-4. **User**: buat ulang akun admin/kasir/SF di menu Pengguna (password tidak bisa dipindah).
+4. **User**: buat ulang akun admin/Admin Gudang/kasir/SF di menu Pengguna (password tidak bisa dipindah).
 5. Riwayat penjualan lama tidak ikut pindah; rekap CSV dari aplikasi lama simpan sebagai arsip.
 
 Setelah semua beres dan tim sudah memakai domain VPS, aplikasi lama bisa ditinggalkan.

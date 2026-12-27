@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS sf_members (
   active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '',
-  pass_hash TEXT NOT NULL, salt TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('admin','kasir','sf')),
+  pass_hash TEXT NOT NULL, salt TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('admin','gudang','kasir','sf')),
   sf_member_id INTEGER REFERENCES sf_members(id), regency TEXT NOT NULL DEFAULT '',
   active INTEGER NOT NULL DEFAULT 1, failed_attempts INTEGER NOT NULL DEFAULT 0,
   locked_until INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')));
@@ -100,6 +100,30 @@ CREATE TABLE IF NOT EXISTS stock_moves (
   type TEXT NOT NULL, qty INTEGER NOT NULL, note TEXT NOT NULL DEFAULT '',
   user_id INTEGER, created_at TEXT NOT NULL DEFAULT (datetime('now')));
 `);
+
+
+// Migrasi: database lama belum mengenal role 'gudang' (Admin Gudang).
+// SQLite tidak bisa mengubah CHECK, jadi tabel users dibangun ulang sekali.
+{
+  const schema = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").get();
+  if (schema && !schema.sql.includes("'gudang'")) {
+    db.exec(`
+      PRAGMA foreign_keys = OFF;
+      BEGIN;
+      CREATE TABLE users_baru (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '',
+        pass_hash TEXT NOT NULL, salt TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('admin','gudang','kasir','sf')),
+        sf_member_id INTEGER REFERENCES sf_members(id), regency TEXT NOT NULL DEFAULT '',
+        active INTEGER NOT NULL DEFAULT 1, failed_attempts INTEGER NOT NULL DEFAULT 0,
+        locked_until INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+      INSERT INTO users_baru SELECT * FROM users;
+      DROP TABLE users;
+      ALTER TABLE users_baru RENAME TO users;
+      COMMIT;
+      PRAGMA foreign_keys = ON;
+    `);
+  }
+}
 
 // ---------- Helper ----------
 const app = express();
@@ -338,7 +362,7 @@ app.post('/api/users', requireRole('admin'), (req, res) => {
   const sfMemberId = b.sfMemberId ? Number(b.sfMemberId) : null;
   const regency = clean(b.regency);
   const active = b.active === false ? 0 : 1;
-  if (!username || !['admin', 'kasir', 'sf'].includes(role)) return err(res, 400, 'Username dan role wajib benar.');
+  if (!username || !['admin', 'gudang', 'kasir', 'sf'].includes(role)) return err(res, 400, 'Username dan role wajib benar.');
   if (role === 'sf' && !sfMemberId) return err(res, 400, 'Role SF wajib dikaitkan ke anggota SF.');
   if (role === 'kasir') {
     if (!regency) return err(res, 400, 'Role kasir wajib punya kabupaten tugas.');
@@ -398,8 +422,8 @@ app.post('/api/settings', requireRole('admin'), (req, res) => {
   res.json({ ok: true });
 });
 
-// ---------- Admin: produk, database harga, stok ----------
-app.get('/api/products', requireRole('admin'), (req, res) => {
+// ---------- Stok (admin & Admin Gudang): produk, database harga, SN ----------
+app.get('/api/products', requireRole('admin', 'gudang'), (req, res) => {
   const products = db.prepare('SELECT * FROM products ORDER BY category, name').all();
   const prices = db.prepare('SELECT * FROM product_prices ORDER BY name').all();
   const moves = db.prepare(
@@ -408,9 +432,10 @@ app.get('/api/products', requireRole('admin'), (req, res) => {
   const serialCounts = db.prepare(
     `SELECT product_id, sf_member_id, COUNT(*) c FROM serials WHERE status = 'available' GROUP BY product_id, sf_member_id`
   ).all();
-  res.json({ ok: true, products, prices, moves, serialCounts });
+  const sfMembers = db.prepare('SELECT * FROM sf_members ORDER BY name').all();
+  res.json({ ok: true, products, prices, moves, serialCounts, sfMembers });
 });
-app.post('/api/products', requireRole('admin'), (req, res) => {
+app.post('/api/products', requireRole('admin', 'gudang'), (req, res) => {
   const b = req.body;
   const id = b.id ? Number(b.id) : null;
   const name = clean(b.name);
@@ -434,11 +459,11 @@ app.post('/api/products', requireRole('admin'), (req, res) => {
     .run(name, toInt(b.price), toInt(b.cost));
   res.json({ ok: true, id: productId });
 });
-app.delete('/api/products/:id', requireRole('admin'), (req, res) => {
+app.delete('/api/products/:id', requireRole('admin', 'gudang'), (req, res) => {
   db.prepare('DELETE FROM products WHERE id = ?').run(Number(req.params.id));
   res.json({ ok: true });
 });
-app.post('/api/prices', requireRole('admin'), (req, res) => {
+app.post('/api/prices', requireRole('admin', 'gudang'), (req, res) => {
   const id = req.body.id ? Number(req.body.id) : null;
   const name = clean(req.body.name);
   if (!name) return err(res, 400, 'Nama produk wajib diisi.');
@@ -450,11 +475,11 @@ app.post('/api/prices', requireRole('admin'), (req, res) => {
   if (product) applyPriceBook(product);
   res.json({ ok: true });
 });
-app.delete('/api/prices/:id', requireRole('admin'), (req, res) => {
+app.delete('/api/prices/:id', requireRole('admin', 'gudang'), (req, res) => {
   db.prepare('DELETE FROM product_prices WHERE id = ?').run(Number(req.params.id));
   res.json({ ok: true });
 });
-app.post('/api/prices/seed', requireRole('admin'), (req, res) => {
+app.post('/api/prices/seed', requireRole('admin', 'gudang'), (req, res) => {
   const rows = db.prepare('SELECT * FROM products WHERE price > 0').all();
   let added = 0;
   for (const p of rows) {
@@ -465,7 +490,7 @@ app.post('/api/prices/seed', requireRole('admin'), (req, res) => {
   }
   res.json({ ok: true, added });
 });
-app.post('/api/stock/adjust', requireRole('admin'), (req, res) => {
+app.post('/api/stock/adjust', requireRole('admin', 'gudang'), (req, res) => {
   const productId = Number(req.body.productId), type = clean(req.body.type), qty = toInt(req.body.qty);
   const product = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
   if (!product) return err(res, 404, 'Produk tidak ditemukan.');
@@ -490,7 +515,7 @@ app.post('/api/stock/adjust', requireRole('admin'), (req, res) => {
   } catch (e) { db.exec('ROLLBACK'); throw e; }
   res.json({ ok: true, stock: product.stock + delta });
 });
-app.get('/api/serials', requireRole('admin'), (req, res) => {
+app.get('/api/serials', requireRole('admin', 'gudang'), (req, res) => {
   const q = clean(req.query.q);
   const rows = db.prepare(
     `SELECT s.*, p.name product_name, m.name sf_name FROM serials s
@@ -500,7 +525,7 @@ app.get('/api/serials', requireRole('admin'), (req, res) => {
   ).all(q, q, q);
   res.json({ ok: true, serials: rows });
 });
-app.delete('/api/serials/:id', requireRole('admin'), (req, res) => {
+app.delete('/api/serials/:id', requireRole('admin', 'gudang'), (req, res) => {
   const s = db.prepare('SELECT * FROM serials WHERE id = ?').get(Number(req.params.id));
   if (!s) return err(res, 404, 'SN tidak ditemukan.');
   if (s.status !== 'available') return err(res, 400, 'Hanya SN tersedia yang bisa dihapus.');
@@ -510,7 +535,7 @@ app.delete('/api/serials/:id', requireRole('admin'), (req, res) => {
   db.exec('COMMIT');
   res.json({ ok: true });
 });
-app.post('/api/serials/reassign', requireRole('admin'), (req, res) => {
+app.post('/api/serials/reassign', requireRole('admin', 'gudang'), (req, res) => {
   const ids = Array.isArray(req.body.ids) ? req.body.ids.map(Number).filter(Boolean) : [];
   const target = req.body.sfMemberId ? Number(req.body.sfMemberId) : null;
   if (!ids.length) return err(res, 400, 'Pilih SN yang akan dipindahkan.');
@@ -521,7 +546,7 @@ app.post('/api/serials/reassign', requireRole('admin'), (req, res) => {
 });
 
 // ---------- Upload: database harga ----------
-app.post('/api/upload/prices', requireRole('admin'), (req, res) => {
+app.post('/api/upload/prices', requireRole('admin', 'gudang'), (req, res) => {
   let records;
   try {
     records = mapColumns(readRows(req.body), {
@@ -574,7 +599,7 @@ function analyzeSerialRows(records) {
   }
   return { rows, warnings };
 }
-app.post('/api/upload/serials-file', requireRole('admin'), (req, res) => {
+app.post('/api/upload/serials-file', requireRole('admin', 'gudang'), (req, res) => {
   let records;
   try {
     records = mapColumns(readRows(req.body), {
@@ -626,7 +651,7 @@ app.post('/api/upload/serials-file', requireRole('admin'), (req, res) => {
   res.json({ ok: true, inserted, createdProducts: [...new Set(createdProducts)], ...summary });
 });
 // Upload SN manual: tempel teks, satu produk, satu SF (atau stok kasir).
-app.post('/api/upload/serials-manual', requireRole('admin'), (req, res) => {
+app.post('/api/upload/serials-manual', requireRole('admin', 'gudang'), (req, res) => {
   const productId = Number(req.body.productId);
   const sfMemberId = req.body.sfMemberId ? Number(req.body.sfMemberId) : null;
   const product = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
@@ -657,8 +682,8 @@ app.post('/api/upload/serials-manual', requireRole('admin'), (req, res) => {
   res.json({ ok: true, inserted: okRows.length, skipped: rows.length - okRows.length });
 });
 
-// ---------- Database Outlet ----------
-app.get('/api/outlets', requireRole('admin'), (req, res) => {
+// ---------- Database Outlet (admin & Admin Gudang) ----------
+app.get('/api/outlets', requireRole('admin', 'gudang'), (req, res) => {
   const sf = clean(req.query.sf);
   const q = clean(req.query.q);
   const rows = db.prepare(
@@ -671,7 +696,7 @@ app.get('/api/outlets', requireRole('admin'), (req, res) => {
   const sfNames = db.prepare("SELECT DISTINCT sf_name FROM outlets WHERE sf_name <> '' ORDER BY sf_name").all().map((r) => r.sf_name);
   res.json({ ok: true, outlets: rows, total, sfNames });
 });
-app.post('/api/outlets', requireRole('admin'), (req, res) => {
+app.post('/api/outlets', requireRole('admin', 'gudang'), (req, res) => {
   const b = req.body;
   const id = b.id ? Number(b.id) : null;
   const name = clean(b.name), sfName = clean(b.sfName);
@@ -685,11 +710,11 @@ app.post('/api/outlets', requireRole('admin'), (req, res) => {
   const info = db.prepare('INSERT INTO outlets(external_id,name,regency,sf_member_id,sf_name,address,active) VALUES(?,?,?,?,?,?,?)').run(...fields);
   res.json({ ok: true, id: Number(info.lastInsertRowid) });
 });
-app.delete('/api/outlets/:id', requireRole('admin'), (req, res) => {
+app.delete('/api/outlets/:id', requireRole('admin', 'gudang'), (req, res) => {
   db.prepare('DELETE FROM outlets WHERE id = ?').run(Number(req.params.id));
   res.json({ ok: true });
 });
-app.post('/api/upload/outlets', requireRole('admin'), (req, res) => {
+app.post('/api/upload/outlets', requireRole('admin', 'gudang'), (req, res) => {
   let records;
   try {
     records = mapColumns(readRows(req.body), {

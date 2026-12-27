@@ -66,9 +66,11 @@ const TABS = {
     ['beranda', '🏠', 'Beranda'], ['kasir', '🧾', 'Kasir'], ['timsf', '👥', 'Tim SF'],
     ['jualan', '🛒', 'Jualan SF'], ['katalog', '🏷️', 'Katalog'], ['stok', '📦', 'Stok'], ['pengguna', '🔐', 'Pengguna'],
   ],
+  gudang: [['stok', '📦', 'Stok'], ['outlet', '🏪', 'Outlet']],
   kasir: [['kasir', '🧾', 'Kasir']],
   sf: [['jualan', '🛒', 'Jualan SF']],
 };
+const ROLE_LABEL = { admin: 'Admin', gudang: 'Admin Gudang', kasir: 'Kasir', sf: 'SF' };
 function renderTabbar() {
   if (!state.user) { $tabbar.hidden = true; return; }
   const tabs = TABS[state.user.role] || [];
@@ -81,7 +83,7 @@ function headerHtml(sub) {
   const u = state.user;
   return `<header class="top">
     <div style="flex:1"><h1>${esc(state.shopName || 'Aplikasi Perdana & Voucher')}</h1>
-    <div class="sub">${esc(sub || '')}${u ? ` · ${esc(u.name || u.username)} (${esc(u.role)}${u.regency ? ' · ' + esc(u.regency) : ''})` : ''}</div></div>
+    <div class="sub">${esc(sub || '')}${u ? ` · ${esc(u.name || u.username)} (${esc(ROLE_LABEL[u.role] || u.role)}${u.regency ? ' · ' + esc(u.regency) : ''})` : ''}</div></div>
     ${u ? '<button class="ghost small shrink" id="btn-logout">Keluar</button>' : '<button class="primary small shrink" id="btn-login">Masuk sebagai tim</button>'}
   </header>`;
 }
@@ -107,6 +109,7 @@ async function go(tab) {
     if (tab === 'timsf') return await viewTimSf();
     if (tab === 'jualan') return await viewJualan();
     if (tab === 'stok') return await viewStok();
+    if (tab === 'outlet') return await viewOutlet();
     if (tab === 'pengguna') return await viewPengguna();
   } catch (e) {
     $app.innerHTML = headerHtml('') + `<div class="card"><p class="warn">${esc(e.message)}</p>
@@ -552,31 +555,9 @@ async function pickSerials(productId) {
   });
 }
 
-// ---------- Tim SF: rekap + database outlet ----------
-let timsf = { month: '', outletSf: '', outletQ: '' };
-async function viewTimSf() {
-  if (!timsf.month) timsf.month = new Date().toISOString().slice(0, 7);
-  const [recap, outletsData, usersData] = await Promise.all([
-    api('/api/recap?month=' + timsf.month),
-    api(`/api/outlets?sf=${encodeURIComponent(timsf.outletSf)}&q=${encodeURIComponent(timsf.outletQ)}`),
-    api('/api/users'),
-  ]);
-  const table = (title, rows) => `<div class="card"><h3 style="margin-top:0">${title}</h3>
-    ${rows.length ? `<div class="tablewrap"><table><tr><th>Nama</th><th class="num">Qty</th><th class="num">Omzet</th></tr>
-      ${rows.map((r) => `<tr><td>${esc(r.label || '-')}</td><td class="num">${num(r.qty)}</td><td class="num">${rp(r.total)}</td></tr>`).join('')}</table></div>`
-      : '<p class="muted">Belum ada data bulan ini.</p>'}</div>`;
-  $app.innerHTML = headerHtml('Tim SF') + `
-    <h2>Rekap penjualan</h2>
-    <div class="card"><div class="row">
-      <div><label>Bulan</label><input type="month" id="t-month" value="${timsf.month}"></div>
-      <button class="primary shrink" id="t-csv" style="align-self:flex-end;margin-bottom:12px">Unduh CSV</button>
-    </div></div>
-    ${table('Per SF', recap.perSf)}
-    ${table('Per kabupaten', recap.perRegency)}
-    ${table('Per tipe', recap.perType)}
-    ${table('Per metode pembayaran', recap.perMethod)}
-    ${table('Per outlet (100 teratas)', recap.perOutlet)}
-    ${table('Per hari', recap.daily)}
+// ---------- Database Outlet (dipakai menu Tim SF admin & menu Outlet Admin Gudang) ----------
+function outletSectionHtml(outletsData) {
+  return `
     <h2>Database Outlet</h2>
     <div class="card">
       <p class="small muted">Total outlet tersimpan: <b>${num(outletsData.total)}</b>. Upload Excel/CSV kolom
@@ -605,27 +586,11 @@ async function viewTimSf() {
       <button class="danger small shrink" data-outlet-del="${o.id}">Hapus</button></div>`).join('') || '<p class="muted">Belum ada outlet.</p>'}
       </div>
     </div>
-    <h2>Anggota SF</h2>
-    <div class="card">
-      <button class="ghost" id="t-sf-add">+ Tambah anggota SF</button>
-      <div style="margin-top:10px">
-      ${usersData.sfMembers.map((m) => `<div class="list-item"><div class="grow">
-        <b>${esc(m.name)}</b> <span class="small muted">${esc(m.regency)}</span>
-        ${m.active ? '' : '<span class="badge amber">Nonaktif</span>'}
-      </div>
-      <button class="ghost small shrink" data-sf-edit="${m.id}">Ubah</button>
-      <button class="danger small shrink" data-sf-del="${m.id}">Hapus</button></div>`).join('') || '<p class="muted">Belum ada anggota SF.</p>'}
-      </div>
-    </div>`;
-  bindHeader();
-  document.getElementById('t-month').addEventListener('change', (e) => { timsf.month = e.target.value; viewTimSf(); });
-  document.getElementById('t-csv').addEventListener('click', async () => {
-    const res = await fetch('/api/recap.csv?month=' + timsf.month, { headers: { Authorization: 'Bearer ' + token } });
-    const text = await res.text();
-    downloadText(`rekap-penjualan-${timsf.month}.csv`, text.replace(/^﻿/, ''));
-  });
-  document.getElementById('t-outlet-sf').addEventListener('change', (e) => { timsf.outletSf = e.target.value; viewTimSf(); });
-  document.getElementById('t-outlet-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') { timsf.outletQ = e.target.value; viewTimSf(); } });
+  `;
+}
+function bindOutletSection(outletsData, refresh) {
+  document.getElementById('t-outlet-sf').addEventListener('change', (e) => { timsf.outletSf = e.target.value; refresh(); });
+  document.getElementById('t-outlet-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') { timsf.outletQ = e.target.value; refresh(); } });
   document.getElementById('t-outlet-file').addEventListener('change', async (e) => {
     const file = e.target.files[0];
     if (!file) return;
@@ -639,7 +604,7 @@ async function viewTimSf() {
           const r = await uploadFile('/api/upload/outlets', file, false);
           toast(`Outlet: ${num(r.inserted)} baru, ${num(r.updated)} terikat ke SF, ${num(r.existing)} sudah ada.` +
             (r.createdMembers.length ? ` Anggota SF baru: ${r.createdMembers.join(', ')}.` : ''));
-          viewTimSf();
+          refresh();
         } catch (err) { toast(err.message, true); }
       });
     } catch (err) { toast(err.message, true); }
@@ -659,7 +624,7 @@ async function viewTimSf() {
           id: o.id || null, externalId: box.querySelector('#o-ext').value, name: box.querySelector('#o-name').value,
           regency: box.querySelector('#o-reg').value, sfName: box.querySelector('#o-sf').value, address: box.querySelector('#o-addr').value,
         } });
-        closeModal(); toast('Outlet tersimpan.'); viewTimSf();
+        closeModal(); toast('Outlet tersimpan.'); refresh();
       } catch (err) { toast(err.message, true); }
     });
   };
@@ -669,8 +634,62 @@ async function viewTimSf() {
   $app.querySelectorAll('[data-outlet-del]').forEach((b) => b.addEventListener('click', async () => {
     if (!confirm('Hapus outlet ini?')) return;
     await api('/api/outlets/' + b.dataset.outletDel, { method: 'DELETE' });
-    viewTimSf();
+    refresh();
   }));
+}
+async function viewOutlet() {
+  const outletsData = await api(`/api/outlets?sf=${encodeURIComponent(timsf.outletSf)}&q=${encodeURIComponent(timsf.outletQ)}`);
+  $app.innerHTML = headerHtml('Outlet') + outletSectionHtml(outletsData);
+  bindHeader();
+  bindOutletSection(outletsData, viewOutlet);
+}
+
+// ---------- Tim SF: rekap + database outlet + anggota SF ----------
+let timsf = { month: '', outletSf: '', outletQ: '' };
+async function viewTimSf() {
+  if (!timsf.month) timsf.month = new Date().toISOString().slice(0, 7);
+  const [recap, outletsData, usersData] = await Promise.all([
+    api('/api/recap?month=' + timsf.month),
+    api(`/api/outlets?sf=${encodeURIComponent(timsf.outletSf)}&q=${encodeURIComponent(timsf.outletQ)}`),
+    api('/api/users'),
+  ]);
+  const table = (title, rows) => `<div class="card"><h3 style="margin-top:0">${title}</h3>
+    ${rows.length ? `<div class="tablewrap"><table><tr><th>Nama</th><th class="num">Qty</th><th class="num">Omzet</th></tr>
+      ${rows.map((r) => `<tr><td>${esc(r.label || '-')}</td><td class="num">${num(r.qty)}</td><td class="num">${rp(r.total)}</td></tr>`).join('')}</table></div>`
+      : '<p class="muted">Belum ada data bulan ini.</p>'}</div>`;
+  $app.innerHTML = headerHtml('Tim SF') + `
+    <h2>Rekap penjualan</h2>
+    <div class="card"><div class="row">
+      <div><label>Bulan</label><input type="month" id="t-month" value="${timsf.month}"></div>
+      <button class="primary shrink" id="t-csv" style="align-self:flex-end;margin-bottom:12px">Unduh CSV</button>
+    </div></div>
+    ${table('Per SF', recap.perSf)}
+    ${table('Per kabupaten', recap.perRegency)}
+    ${table('Per tipe', recap.perType)}
+    ${table('Per metode pembayaran', recap.perMethod)}
+    ${table('Per outlet (100 teratas)', recap.perOutlet)}
+    ${table('Per hari', recap.daily)}
+    ${outletSectionHtml(outletsData)}
+    <h2>Anggota SF</h2>
+    <div class="card">
+      <button class="ghost" id="t-sf-add">+ Tambah anggota SF</button>
+      <div style="margin-top:10px">
+      ${usersData.sfMembers.map((m) => `<div class="list-item"><div class="grow">
+        <b>${esc(m.name)}</b> <span class="small muted">${esc(m.regency)}</span>
+        ${m.active ? '' : '<span class="badge amber">Nonaktif</span>'}
+      </div>
+      <button class="ghost small shrink" data-sf-edit="${m.id}">Ubah</button>
+      <button class="danger small shrink" data-sf-del="${m.id}">Hapus</button></div>`).join('') || '<p class="muted">Belum ada anggota SF.</p>'}
+      </div>
+    </div>`;
+  bindHeader();
+  document.getElementById('t-month').addEventListener('change', (e) => { timsf.month = e.target.value; viewTimSf(); });
+  document.getElementById('t-csv').addEventListener('click', async () => {
+    const res = await fetch('/api/recap.csv?month=' + timsf.month, { headers: { Authorization: 'Bearer ' + token } });
+    const text = await res.text();
+    downloadText(`rekap-penjualan-${timsf.month}.csv`, text.replace(/^﻿/, ''));
+  });
+  bindOutletSection(outletsData, viewTimSf);
   const sfForm = (m = {}) => {
     const box = modal(`<h3 style="margin-top:0">${m.id ? 'Ubah' : 'Tambah'} anggota SF</h3>
       <label>Nama SF (persis seperti di file outlet/SN)</label><input id="m-name" value="${esc(m.name || '')}">
@@ -698,9 +717,10 @@ async function viewTimSf() {
   }));
 }
 
-// ---------- Stok (admin): produk, database harga, SN ----------
+// ---------- Stok (admin & Admin Gudang): produk, database harga, SN ----------
 async function viewStok() {
-  const [data, usersData] = await Promise.all([api('/api/products'), api('/api/users')]);
+  const data = await api('/api/products');
+  const usersData = { sfMembers: data.sfMembers || [] };
   const sfName = (id) => id ? (usersData.sfMembers.find((m) => m.id === id)?.name || 'SF #' + id) : 'stok kasir';
   const availByProduct = {};
   for (const c of data.serialCounts) {
@@ -984,12 +1004,13 @@ async function viewPengguna() {
   $app.innerHTML = headerHtml('Pengguna') + `
     <h2>Akun tim</h2>
     <div class="card">
-      <p class="small muted">Admin membuka semua menu · kasir hanya menu Kasir (wajib kabupaten tugas, satu kasir aktif per kabupaten) ·
+      <p class="small muted">Admin membuka semua menu · Admin Gudang hanya menu Stok & Outlet (input/setting stok, harga, data outlet) ·
+      kasir hanya menu Kasir (wajib kabupaten tugas, satu kasir aktif per kabupaten) ·
       SF hanya menu Jualan SF (dikaitkan ke anggota SF).</p>
       <button class="ghost" id="u-add">+ Tambah user</button>
       <div style="margin-top:10px">
       ${data.users.map((u) => `<div class="list-item"><div class="grow">
-        <b>${esc(u.name || u.username)}</b> <span class="badge ${u.role === 'admin' ? 'red' : u.role === 'kasir' ? 'blue' : 'green'}">${esc(u.role)}</span>
+        <b>${esc(u.name || u.username)}</b> <span class="badge ${u.role === 'admin' ? 'red' : u.role === 'gudang' ? 'amber' : u.role === 'kasir' ? 'blue' : 'green'}">${esc(ROLE_LABEL[u.role] || u.role)}</span>
         ${u.active ? '' : '<span class="badge amber">Nonaktif</span>'}<br>
         <span class="small muted">@${esc(u.username)}${u.sfName ? ' · SF ' + esc(u.sfName) : ''}${u.regency ? ' · Kabupaten ' + esc(u.regency) : ''}${u.role === 'kasir' && !u.regency ? ' · <span class="warn">kabupaten belum diatur</span>' : ''}</span>
       </div>
@@ -1006,6 +1027,7 @@ async function viewPengguna() {
       <input id="u-password" type="password" autocomplete="new-password">
       <label>Role</label><select id="u-role">
         <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin — semua menu</option>
+        <option value="gudang" ${u.role === 'gudang' ? 'selected' : ''}>Admin Gudang — hanya menu Stok & Outlet</option>
         <option value="kasir" ${u.role === 'kasir' ? 'selected' : ''}>Kasir — hanya menu Kasir</option>
         <option value="sf" ${u.role === 'sf' ? 'selected' : ''}>SF — hanya menu Jualan SF</option>
       </select>
