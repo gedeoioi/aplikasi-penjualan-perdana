@@ -38,6 +38,10 @@ async function uploadFile(path, file, preview, extra = {}) {
   const dataBase64 = await fileToBase64(file);
   return api(path, { method: 'POST', body: { filename: file.name, dataBase64, preview, ...extra } });
 }
+function payBadge(method) {
+  const cls = method === 'Transfer' ? 'blue' : method === 'Finpay' ? 'amber' : 'green';
+  return `<span class="badge ${cls}">${esc(method)}</span>`;
+}
 function downloadText(filename, text, type = 'text/csv') {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob(['﻿' + text], { type: type + ';charset=utf-8' }));
@@ -299,29 +303,32 @@ async function viewKasir() {
           <option value="all" ${f.period === 'all' ? 'selected' : ''}>Semua</option>
         </select></div>
         <div><label>Pembayaran</label><select id="k-method">
-          <option value="">Tunai + Transfer</option>
+          <option value="">Semua metode</option>
           <option ${f.method === 'Tunai' ? 'selected' : ''}>Tunai</option>
           <option ${f.method === 'Transfer' ? 'selected' : ''}>Transfer</option>
+          <option ${f.method === 'Finpay' ? 'selected' : ''}>Finpay</option>
         </select></div>
       </div>
       ${f.period === 'date' ? `<label>Tanggal</label><input type="date" id="k-date" value="${esc(f.date)}">` : ''}
       <label>Cari nama SF / outlet / produk</label><input id="k-q" value="${esc(f.q)}" placeholder="Ketik lalu tekan Enter">
+      <button class="primary" id="k-laporan" style="margin-top:12px">Unduh laporan penjualan</button>
+      <p class="small muted" style="margin:8px 0 0">CSV untuk Excel, sesuai kabupaten dan filter di atas, lengkap dengan ringkasan total per metode pembayaran.</p>
     </div>
     <div class="grid cols3">
       <div class="card stat" style="margin:0"><div class="label">Transaksi</div><div class="value">${num(d.summary.transactions)}</div></div>
       <div class="card stat" style="margin:0"><div class="label">Jumlah qty</div><div class="value">${num(d.summary.qty)} pcs</div></div>
       <div class="card stat" style="margin:0"><div class="label">Jumlah uang</div><div class="value red">${rp(d.summary.total)}</div>
-        <div class="small muted">Tunai ${rp(d.summary.tunai)} · Transfer ${rp(d.summary.transfer)}</div></div>
+        <div class="small muted">Tunai ${rp(d.summary.tunai)} · Transfer ${rp(d.summary.transfer)} · Finpay ${rp(d.summary.finpay)}</div></div>
     </div>
     <div class="card" style="margin-top:14px"><h3 style="margin-top:0">Rincian per SF</h3>
-      ${d.perSf.length ? `<div class="tablewrap"><table><tr><th>SF</th><th class="num">Transaksi</th><th class="num">Qty</th><th class="num">Uang</th></tr>
-        ${d.perSf.map((r) => `<tr><td>${esc(r.sfName)}</td><td class="num">${num(r.transactions)}</td><td class="num">${num(r.qty)}</td><td class="num">${rp(r.total)}</td></tr>`).join('')}</table></div>`
+      ${d.perSf.length ? `<div class="tablewrap"><table><tr><th>SF</th><th class="num">Transaksi</th><th class="num">Qty</th><th class="num">Tunai</th><th class="num">Transfer</th><th class="num">Finpay</th><th class="num">Uang</th></tr>
+        ${d.perSf.map((r) => `<tr><td>${esc(r.sfName)}</td><td class="num">${num(r.transactions)}</td><td class="num">${num(r.qty)}</td><td class="num">${rp(r.tunai)}</td><td class="num">${rp(r.transfer)}</td><td class="num">${rp(r.finpay)}</td><td class="num">${rp(r.total)}</td></tr>`).join('')}</table></div>`
         : '<p class="muted">Tidak ada transaksi pada filter ini.</p>'}
     </div>
     <div class="card"><h3 style="margin-top:0">Daftar transaksi</h3>
       ${d.sales.length ? d.sales.map((s) => `<div class="list-item"><div class="grow">
         <b>${esc(s.outlet_name)}</b> · ${esc(s.product_name)} × ${num(s.qty)} · <span class="price">${rp(s.total)}</span>
-        <span class="badge ${s.payment_method === 'Transfer' ? 'blue' : 'green'}">${esc(s.payment_method)}</span><br>
+        ${payBadge(s.payment_method)}<br>
         <span class="small muted">${esc(s.sale_date)} · SF ${esc(s.sf_name || '-')} · ${esc(s.regency)}</span><br>
         <span class="small muted">${s.serials.map((x) => esc(x.sn) + (x.msisdn ? ' (' + esc(x.msisdn) + ')' : '')).join(', ')}</span>
       </div></div>`).join('') : '<p class="muted">Tidak ada transaksi.</p>'}
@@ -339,6 +346,17 @@ async function viewKasir() {
   };
   ['k-regency', 'k-period', 'k-method', 'k-date'].forEach((id) => document.getElementById(id)?.addEventListener('change', apply));
   document.getElementById('k-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') apply(); });
+  document.getElementById('k-laporan').addEventListener('click', async () => {
+    try {
+      const res = await fetch('/api/kasir/laporan.csv?' + new URLSearchParams(kasirFilter).toString(),
+        { headers: { Authorization: 'Bearer ' + token } });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Gagal mengunduh laporan.');
+      const name = (res.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/)?.[1]
+        || 'laporan-penjualan.csv';
+      downloadText(name, (await res.text()).replace(/^\uFEFF/, ''));
+      toast('Laporan penjualan diunduh.');
+    } catch (e) { toast(e.message, true); }
+  });
 }
 
 // ---------- Jualan SF ----------
@@ -396,7 +414,7 @@ async function renderJualanMain() {
     const editable = state.user.role === 'admin' || first.sale_date === salesData.today;
     return `<div class="list-item"><div class="grow">
       <b>${esc(first.outlet_name)}</b> · ${rp(rows.reduce((a, r) => a + r.total, 0))}
-      <span class="badge ${first.payment_method === 'Transfer' ? 'blue' : 'green'}">${esc(first.payment_method)}</span><br>
+      ${payBadge(first.payment_method)}<br>
       <span class="small muted">${esc(first.sale_date)} · ${rows.map((r) => `${esc(r.product_name)} × ${num(r.qty)}`).join(', ')}</span><br>
       <span class="small muted">${rows.flatMap((r) => r.serials.map((x) => esc(x.sn) + (x.msisdn ? ' (' + esc(x.msisdn) + ')' : ''))).join(', ')}</span>
     </div>
@@ -405,10 +423,11 @@ async function renderJualanMain() {
     </div>`;
   }).join('');
   main.innerHTML = `
-    <div class="grid cols3">
+    <div class="grid cols4">
       <div class="card stat" style="margin:0"><div class="label">Hari ini</div><div class="value">${num(agg.qty)} pcs</div></div>
       <div class="card stat" style="margin:0"><div class="label">Tunai hari ini</div><div class="value">${rp(agg.tunai)}</div></div>
       <div class="card stat" style="margin:0"><div class="label">Transfer hari ini</div><div class="value">${rp(agg.transfer)}</div></div>
+      <div class="card stat" style="margin:0"><div class="label">Finpay hari ini</div><div class="value">${rp(agg.finpay)}</div></div>
     </div>
     <div class="card" style="margin-top:14px">
       <h3 style="margin-top:0">${jualan.editingGroup ? 'Ubah penjualan' : 'Input penjualan'}</h3>
@@ -425,6 +444,7 @@ async function renderJualanMain() {
       <div class="seg">
         <button id="j-pay-tunai" class="${jualan.method === 'Tunai' ? 'active' : ''}">Tunai</button>
         <button id="j-pay-transfer" class="${jualan.method === 'Transfer' ? 'active' : ''}">Transfer</button>
+        <button id="j-pay-finpay" class="${jualan.method === 'Finpay' ? 'active' : ''}">Finpay</button>
       </div>
       <label>Catatan (opsional)</label><input id="j-note" value="${esc(jualan.note)}">
       <p>Total: <b>${num(totalQty)} pcs · <span class="price">${rp(total)}</span></b></p>
@@ -464,6 +484,7 @@ async function renderJualanMain() {
   main.querySelectorAll('[data-pick-sn]').forEach((b) => b.addEventListener('click', () => pickSerials(Number(b.dataset.pickSn))));
   document.getElementById('j-pay-tunai').addEventListener('click', () => { jualan.method = 'Tunai'; renderJualanMain(); });
   document.getElementById('j-pay-transfer').addEventListener('click', () => { jualan.method = 'Transfer'; renderJualanMain(); });
+  document.getElementById('j-pay-finpay').addEventListener('click', () => { jualan.method = 'Finpay'; renderJualanMain(); });
   document.getElementById('j-note').addEventListener('input', (e) => { jualan.note = e.target.value; });
   document.getElementById('j-cancel-edit')?.addEventListener('click', () => {
     jualan = { ...jualan, outletId: null, items: {}, note: '', editingGroup: null };

@@ -3,8 +3,8 @@
 Aplikasi web mandiri untuk penjualan perdana & voucher Telkomsel:
 
 - **Admin** membuka semua menu: Beranda, Kasir, Tim SF, Jualan SF, Katalog, Stok, Pengguna.
-- **Kasir** hanya menu Kasir: riwayat transaksi SF di kabupaten tugasnya (jumlah transaksi, qty, uang Tunai/Transfer).
-- **SF** hanya menu Jualan SF: input penjualan per outlet (multi-produk, pilih SN, Tunai/Transfer), edit/hapus di hari yang sama.
+- **Kasir** hanya menu Kasir: riwayat transaksi SF di kabupaten tugasnya (jumlah transaksi, qty, uang Tunai/Transfer/Finpay) dan tombol **Unduh laporan penjualan** (CSV untuk Excel sesuai kabupaten + filter aktif, dengan ringkasan total per metode pembayaran).
+- **SF** hanya menu Jualan SF: input penjualan per outlet (multi-produk, pilih SN, Tunai/Transfer/Finpay), edit/hapus di hari yang sama.
 - **Pelanggan** tanpa login hanya melihat katalog dan order via WhatsApp.
 - Database outlet (upload Excel), upload SN per nama SF, dan Database Harga (harga jual & modal otomatis mengikuti nama produk).
 

@@ -807,14 +807,15 @@ app.get('/api/sf/sales', requireRole('admin', 'sf'), (req, res) => {
   const agg = db.prepare(
     `SELECT COALESCE(SUM(qty),0) qty, COALESCE(SUM(total),0) total,
        COALESCE(SUM(CASE WHEN payment_method='Tunai' THEN total ELSE 0 END),0) tunai,
-       COALESCE(SUM(CASE WHEN payment_method='Transfer' THEN total ELSE 0 END),0) transfer
+       COALESCE(SUM(CASE WHEN payment_method='Transfer' THEN total ELSE 0 END),0) transfer,
+       COALESCE(SUM(CASE WHEN payment_method='Finpay' THEN total ELSE 0 END),0) finpay
      FROM sales WHERE sf_member_id = ? AND sale_date = ?`
   ).get(sfId, today);
   res.json({ ok: true, sales, today, todayAgg: agg });
 });
 function validatePayment(method) {
   const m = clean(method) || 'Tunai';
-  if (!['Tunai', 'Transfer'].includes(m)) throw new Error('Metode pembayaran harus Tunai atau Transfer.');
+  if (!['Tunai', 'Transfer', 'Finpay'].includes(m)) throw new Error('Metode pembayaran harus Tunai, Transfer, atau Finpay.');
   return m;
 }
 // Catat penjualan multi-produk di satu outlet. items: [{productId, qty, serialIds?}]
@@ -916,10 +917,12 @@ app.delete('/api/sf/sales/:group', requireRole('admin', 'sf'), (req, res) => {
 });
 
 // ---------- Menu Kasir: riwayat transaksi SF per kabupaten ----------
-app.get('/api/kasir/history', requireRole('admin', 'kasir'), (req, res) => {
+// Dipakai bersama oleh riwayat di layar dan unduhan laporan, supaya
+// kabupaten + filter yang berlaku selalu sama persis.
+function kasirSales(req) {
   // Server memaksa kabupaten tugas kasir; admin boleh memilih.
   const regency = req.user.role === 'kasir' ? req.user.regency : clean(req.query.regency);
-  if (req.user.role === 'kasir' && !regency) return err(res, 400, 'Kabupaten tugas kasir belum diatur admin.');
+  if (req.user.role === 'kasir' && !regency) throw new Error('Kabupaten tugas kasir belum diatur admin.');
   const period = clean(req.query.period) || 'today';
   const method = clean(req.query.method);
   const q = clean(req.query.q);
@@ -935,23 +938,68 @@ app.get('/api/kasir/history', requireRole('admin', 'kasir'), (req, res) => {
   const params = [regency, regency, ...dateParams, method, method, q, q, q, q];
   const sales = saleRowsWithSerials(where, params);
   const visits = new Set(sales.map((s) => s.visit_group));
+  const byMethod = (rows, m) => rows.filter((s) => s.payment_method === m).reduce((a, s) => a + s.total, 0);
   const summary = {
     transactions: visits.size,
     qty: sales.reduce((a, s) => a + s.qty, 0),
     total: sales.reduce((a, s) => a + s.total, 0),
-    tunai: sales.filter((s) => s.payment_method === 'Tunai').reduce((a, s) => a + s.total, 0),
-    transfer: sales.filter((s) => s.payment_method === 'Transfer').reduce((a, s) => a + s.total, 0),
+    tunai: byMethod(sales, 'Tunai'),
+    transfer: byMethod(sales, 'Transfer'),
+    finpay: byMethod(sales, 'Finpay'),
   };
   const perSfMap = {};
   for (const s of sales) {
     const key = s.sf_name || '(tanpa SF)';
-    perSfMap[key] = perSfMap[key] || { sfName: key, qty: 0, total: 0, transactions: new Set() };
-    perSfMap[key].qty += s.qty; perSfMap[key].total += s.total; perSfMap[key].transactions.add(s.visit_group);
+    perSfMap[key] = perSfMap[key] || { sfName: key, qty: 0, total: 0, tunai: 0, transfer: 0, finpay: 0, transactions: new Set() };
+    const r = perSfMap[key];
+    r.qty += s.qty; r.total += s.total; r.transactions.add(s.visit_group);
+    if (s.payment_method === 'Tunai') r.tunai += s.total;
+    else if (s.payment_method === 'Transfer') r.transfer += s.total;
+    else if (s.payment_method === 'Finpay') r.finpay += s.total;
   }
   const perSf = Object.values(perSfMap).map((r) => ({ ...r, transactions: r.transactions.size }))
     .sort((a, b) => b.total - a.total);
-  const regencies = db.prepare("SELECT DISTINCT regency FROM outlets WHERE regency <> '' ORDER BY regency").all().map((r) => r.regency);
-  res.json({ ok: true, regency, regencies, summary, perSf, sales: sales.slice(0, 300) });
+  return { regency, period, method, q, sales, summary, perSf };
+}
+app.get('/api/kasir/history', requireRole('admin', 'kasir'), (req, res) => {
+  try {
+    const { regency, sales, summary, perSf } = kasirSales(req);
+    const regencies = db.prepare("SELECT DISTINCT regency FROM outlets WHERE regency <> '' ORDER BY regency").all().map((r) => r.regency);
+    res.json({ ok: true, regency, regencies, summary, perSf, sales: sales.slice(0, 300) });
+  } catch (e) { return err(res, 400, e.message); }
+});
+// Laporan penjualan kasir (CSV untuk Excel): kabupaten dipaksa server untuk
+// kasir, admin mengunduh kabupaten pilihannya; filter aktif ikut berlaku.
+app.get('/api/kasir/laporan.csv', requireRole('admin', 'kasir'), (req, res) => {
+  try {
+    const { regency, period, method, q, sales, summary } = kasirSales(req);
+    const periodLabel = { today: 'Hari ini', month: 'Bulan ini', date: clean(req.query.date) || 'Pilih tanggal', all: 'Semua' }[period] || period;
+    const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const lines = [
+      ['Laporan Penjualan SF'].map(esc).join(','),
+      ['Kabupaten', regency || 'Semua kabupaten'].map(esc).join(','),
+      ['Periode', periodLabel].map(esc).join(','),
+      ['Metode Pembayaran', method || 'Semua metode'].map(esc).join(','),
+      ...(q ? [['Pencarian', q].map(esc).join(',')] : []),
+      ['Total Transaksi', summary.transactions].map(esc).join(','),
+      ['Total Qty', summary.qty].map(esc).join(','),
+      ['Total Uang', summary.total].map(esc).join(','),
+      ['Total Tunai', summary.tunai].map(esc).join(','),
+      ['Total Transfer', summary.transfer].map(esc).join(','),
+      ['Total Finpay', summary.finpay].map(esc).join(','),
+      '',
+      'Tanggal,Nama SF,Outlet,Kabupaten,Produk,Tipe,Qty,Harga Satuan,Total,Metode Pembayaran,SN,MSISDN,Catatan',
+    ];
+    for (const s of [...sales].reverse()) {
+      lines.push([s.sale_date, s.sf_name || '', s.outlet_name, s.regency, s.product_name, s.category, s.qty,
+        s.unit_price, s.total, s.payment_method,
+        s.serials.map((x) => x.sn).join(' '), s.serials.map((x) => x.msisdn).filter(Boolean).join(' '), s.note].map(esc).join(','));
+    }
+    const slug = (regency || 'semua-kabupaten').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="laporan-penjualan-${slug}-${todayWita()}.csv"`);
+    res.send('﻿' + lines.join('\r\n'));
+  } catch (e) { return err(res, 400, e.message); }
 });
 
 // ---------- Tim SF: rekap + CSV ----------
