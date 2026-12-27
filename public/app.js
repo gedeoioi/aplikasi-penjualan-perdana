@@ -434,10 +434,14 @@ async function renderJualanMain() {
     </div>
     <div class="card" style="margin-top:14px">
       <h3 style="margin-top:0">${jualan.editingGroup ? 'Ubah penjualan' : 'Input penjualan'}</h3>
-      <label>Outlet</label>
-      <input id="j-outlet-search" placeholder="Cari outlet…" value="">
+      <label>Outlet (ketik untuk mencari, atau pilih dari dropdown)</label>
+      <input id="j-outlet-search" list="j-outlet-list" autocomplete="off"
+        placeholder="Cari nama outlet / ID…" value="${esc((jualan.outlets.find((o) => o.id === jualan.outletId) || {}).name || '')}">
+      <datalist id="j-outlet-list">
+        ${jualan.outlets.map((o) => `<option value="${esc(o.name)} · ${esc(o.regency)} · ID ${esc(o.external_id || o.id)}" data-id="${o.id}"></option>`).join('')}
+      </datalist>
       <select id="j-outlet" size="1">
-        <option value="">— Pilih outlet —</option>
+        <option value="">— Pilih outlet (${num(jualan.outlets.length)} outlet SF ini) —</option>
         ${jualan.outlets.map((o) => `<option value="${o.id}" ${o.id === jualan.outletId ? 'selected' : ''}>${esc(o.name)}${o.regency ? ' · ' + esc(o.regency) : ''}${o.external_id ? ' · ID ' + esc(o.external_id) : ''}</option>`).join('')}
       </select>
       ${jualan.outlets.length ? '' : '<p class="small warn">Belum ada outlet untuk SF ini. Admin perlu upload database outlet.</p>'}
@@ -462,13 +466,20 @@ async function renderJualanMain() {
     </div>`;
   const search = document.getElementById('j-outlet-search');
   const select = document.getElementById('j-outlet');
+  const outletLabel = (o) => `${o.name} · ${o.regency} · ID ${o.external_id || o.id}`;
   search.addEventListener('input', () => {
     const q = search.value.toLowerCase();
+    const exact = jualan.outlets.find((o) => outletLabel(o).toLowerCase() === q);
+    if (exact) { jualan.outletId = exact.id; select.value = String(exact.id); return; }
     select.innerHTML = '<option value="">— Pilih outlet —</option>' + jualan.outlets
       .filter((o) => o.name.toLowerCase().includes(q) || String(o.external_id).includes(q))
-      .map((o) => `<option value="${o.id}" ${o.id === jualan.outletId ? 'selected' : ''}>${esc(o.name)}${o.regency ? ' · ' + esc(o.regency) : ''}</option>`).join('');
+      .map((o) => `<option value="${o.id}" ${o.id === jualan.outletId ? 'selected' : ''}>${esc(o.name)}${o.regency ? ' · ' + esc(o.regency) : ''}${o.external_id ? ' · ID ' + esc(o.external_id) : ''}</option>`).join('');
   });
-  select.addEventListener('change', () => { jualan.outletId = Number(select.value) || null; });
+  select.addEventListener('change', () => {
+    jualan.outletId = Number(select.value) || null;
+    const o = jualan.outlets.find((x) => x.id === jualan.outletId);
+    if (o) search.value = o.name;
+  });
   main.querySelectorAll('[data-jinc]').forEach((b) => b.addEventListener('click', () => {
     const id = b.dataset.jinc;
     const p = jualan.products.find((x) => x.id == id);
@@ -556,10 +567,17 @@ async function pickSerials(productId) {
 }
 
 // ---------- Database Outlet (dipakai menu Tim SF admin & menu Outlet Admin Gudang) ----------
+let outletRegency = '';
 function outletSectionHtml(outletsData) {
+  const isGudang = state.user.role === 'gudang';
   return `
-    <h2>Database Outlet</h2>
+    <h2>Database Outlet${outletsData.regency ? ' · ' + esc(outletsData.regency) : ''}</h2>
     <div class="card">
+      ${isGudang ? `<p class="small muted">Anda Admin Gudang kabupaten <b>${esc(state.user.regency)}</b> — hanya outlet kabupaten ini yang tampil dan bisa diatur. Baris kabupaten lain di file upload tidak dimasukkan dan dilaporkan.</p>`
+        : `<label>Lihat seperti Admin Gudang kabupaten</label><select id="t-outlet-regency">
+            <option value="">Semua kabupaten</option>
+            ${(outletsData.regencies || []).map((r) => `<option ${r === outletRegency ? 'selected' : ''}>${esc(r)}</option>`).join('')}
+          </select>`}
       <p class="small muted">Total outlet tersimpan: <b>${num(outletsData.total)}</b>. Upload Excel/CSV kolom
       <b>ID | Nama Outlet | Kabupaten | Nama SF</b>. Tidak ada baris yang dilewati — nama sama beda ID/pemilik tetap terpisah,
       upload ulang file yang sama tidak membuat dobel. Nama SF yang belum terdaftar otomatis dibuatkan anggota SF.</p>
@@ -589,6 +607,7 @@ function outletSectionHtml(outletsData) {
   `;
 }
 function bindOutletSection(outletsData, refresh) {
+  document.getElementById('t-outlet-regency')?.addEventListener('change', (e) => { outletRegency = e.target.value; refresh(); });
   document.getElementById('t-outlet-sf').addEventListener('change', (e) => { timsf.outletSf = e.target.value; refresh(); });
   document.getElementById('t-outlet-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') { timsf.outletQ = e.target.value; refresh(); } });
   document.getElementById('t-outlet-file').addEventListener('change', async (e) => {
@@ -598,11 +617,13 @@ function bindOutletSection(outletsData, refresh) {
       const prev = await uploadFile('/api/upload/outlets', file, true);
       const box = document.getElementById('t-outlet-preview');
       box.innerHTML = `<p>Terbaca <b>${num(prev.total)}</b> baris, <b>${num(prev.valid)}</b> siap disimpan.</p>
+        ${prev.skippedOtherRegency ? `<p class="small warn">${num(prev.skippedOtherRegency)} baris kabupaten lain tidak dimasukkan (di luar kabupaten tugas Anda).</p>` : ''}
         <button class="primary" id="t-outlet-save">Simpan outlet</button>`;
       document.getElementById('t-outlet-save').addEventListener('click', async () => {
         try {
           const r = await uploadFile('/api/upload/outlets', file, false);
           toast(`Outlet: ${num(r.inserted)} baru, ${num(r.updated)} terikat ke SF, ${num(r.existing)} sudah ada.` +
+            (r.skippedOtherRegency ? ` ${num(r.skippedOtherRegency)} baris kabupaten lain tidak dimasukkan.` : '') +
             (r.createdMembers.length ? ` Anggota SF baru: ${r.createdMembers.join(', ')}.` : ''));
           refresh();
         } catch (err) { toast(err.message, true); }
@@ -638,7 +659,7 @@ function bindOutletSection(outletsData, refresh) {
   }));
 }
 async function viewOutlet() {
-  const outletsData = await api(`/api/outlets?sf=${encodeURIComponent(timsf.outletSf)}&q=${encodeURIComponent(timsf.outletQ)}`);
+  const outletsData = await api(`/api/outlets?regency=${encodeURIComponent(outletRegency)}&sf=${encodeURIComponent(timsf.outletSf)}&q=${encodeURIComponent(timsf.outletQ)}`);
   $app.innerHTML = headerHtml('Outlet') + outletSectionHtml(outletsData);
   bindHeader();
   bindOutletSection(outletsData, viewOutlet);
@@ -650,7 +671,7 @@ async function viewTimSf() {
   if (!timsf.month) timsf.month = new Date().toISOString().slice(0, 7);
   const [recap, outletsData, usersData] = await Promise.all([
     api('/api/recap?month=' + timsf.month),
-    api(`/api/outlets?sf=${encodeURIComponent(timsf.outletSf)}&q=${encodeURIComponent(timsf.outletQ)}`),
+    api(`/api/outlets?regency=${encodeURIComponent(outletRegency)}&sf=${encodeURIComponent(timsf.outletSf)}&q=${encodeURIComponent(timsf.outletQ)}`),
     api('/api/users'),
   ]);
   const table = (title, rows) => `<div class="card"><h3 style="margin-top:0">${title}</h3>
@@ -718,8 +739,10 @@ async function viewTimSf() {
 }
 
 // ---------- Stok (admin & Admin Gudang): produk, database harga, SN ----------
+let stokRegency = '';
 async function viewStok() {
-  const data = await api('/api/products');
+  const data = await api('/api/products?regency=' + encodeURIComponent(stokRegency));
+  const isAdmin = state.user.role === 'admin';
   const usersData = { sfMembers: data.sfMembers || [] };
   const sfName = (id) => id ? (usersData.sfMembers.find((m) => m.id === id)?.name || 'SF #' + id) : 'stok kasir';
   const availByProduct = {};
@@ -727,9 +750,14 @@ async function viewStok() {
     (availByProduct[c.product_id] = availByProduct[c.product_id] || []).push(`${sfName(c.sf_member_id)}: ${num(c.c)}`);
   }
   $app.innerHTML = headerHtml('Stok') + `
-    <h2>Produk & stok</h2>
+    <h2>Produk & stok${data.regency ? ' · ' + esc(data.regency) : ''}</h2>
     <div class="card">
-      <button class="ghost" id="s-product-add">+ Tambah produk</button>
+      ${isAdmin ? `<label>Lihat seperti Admin Gudang kabupaten</label><select id="s-regency">
+          <option value="">Semua kabupaten</option>
+          ${(data.regencies || []).map((r) => `<option ${r === stokRegency ? 'selected' : ''}>${esc(r)}</option>`).join('')}
+        </select>`
+        : `<p class="small muted">Anda Admin Gudang kabupaten <b>${esc(state.user.regency)}</b> — SN dan SF yang tampil hanya kabupaten ini. Database Harga berlaku bersama semua kabupaten; master produk dan mutasi stok manual diatur admin utama, Anda input stok lewat upload SN.</p>`}
+      ${isAdmin ? '<button class="ghost" id="s-product-add">+ Tambah produk</button>' : ''}
       <div style="margin-top:10px">
       ${data.products.map((p) => `<div class="list-item"><div class="grow">
         <span class="badge ${p.category === 'perdana' ? 'red' : 'blue'}">${esc(p.brand || 'Telkomsel')} · ${esc(p.category)}</span>
@@ -739,9 +767,9 @@ async function viewStok() {
         <span class="small ${p.stock <= p.min_stock ? 'warn' : 'muted'}">Stok ${num(p.stock)}</span>
         <span class="small muted">${(availByProduct[p.id] || []).join(' · ')}</span>
       </div>
-      <button class="ghost small shrink" data-product-edit="${p.id}">Ubah</button>
+      ${isAdmin ? `<button class="ghost small shrink" data-product-edit="${p.id}">Ubah</button>
       <button class="ghost small shrink" data-stock-adjust="${p.id}">Mutasi</button>
-      <button class="danger small shrink" data-product-del="${p.id}">Hapus</button></div>`).join('') || '<p class="muted">Belum ada produk. Upload SN dari file akan membuat produk otomatis.</p>'}
+      <button class="danger small shrink" data-product-del="${p.id}">Hapus</button>` : ''}</div>`).join('') || '<p class="muted">Belum ada produk. Upload SN dari file akan membuat produk otomatis.</p>'}
       </div>
     </div>
     <h2>Database Harga</h2>
@@ -763,7 +791,30 @@ async function viewStok() {
       <button class="danger small shrink" data-price-del="${r.id}">Hapus</button></div>`).join('') || '<p class="muted">Database harga masih kosong.</p>'}
       </div>
     </div>
-    <h2>Upload SN dari file</h2>
+    <h2>Upload SN per produk & SF</h2>
+    <div class="card">
+      <p class="small muted">Cara paling gampang: <b>1)</b> pilih produk, <b>2)</b> pilih SF,
+      <b>3)</b> upload file atau tempel daftar <b>SN + MSISDN</b> saja. SN otomatis tercatat sebagai
+      produk dan SF terpilih, harga mengikuti Database Harga.</p>
+      <label>1. Produk</label><select id="s-new-product">
+        <option value="">— Pilih produk —</option>
+        ${data.products.map((p) => `<option value="${p.id}">${esc(p.name)} · Jual ${rp(p.price)}</option>`).join('')}
+      </select>
+      <label>2. SF pemilik SN</label><select id="s-new-sf">
+        ${isAdmin ? '<option value="">Stok kasir (tanpa SF)</option>' : '<option value="">— Pilih SF —</option>'}
+        ${usersData.sfMembers.map((m) => `<option value="${m.id}">${esc(m.name)}${m.regency ? ' · ' + esc(m.regency) : ''}</option>`).join('')}
+      </select>
+      <label>3. File SN + MSISDN (.xlsx/.csv, dua kolom: SN | MSISDN)</label>
+      <input type="file" id="s-new-file" accept=".xlsx,.xls,.csv">
+      <label>…atau tempel daftar SN (satu per baris; boleh SN,MSISDN)</label>
+      <textarea id="s-new-text" rows="6" placeholder="8962101234567890101,081234567801"></textarea>
+      <div id="s-new-preview"></div>
+      <div class="row">
+        <button class="ghost shrink" id="s-new-check">Pratinjau</button>
+        <button class="primary" id="s-new-save">Simpan SN</button>
+      </div>
+    </div>
+    <h2>Upload SN dari file lengkap</h2>
     <div class="card">
       <p class="small muted">Format kolom <b>Nama Produk | SN | MSISDN | Nama SF</b>. MSISDN diisi untuk perdana, kosongkan untuk voucher.
       Nama SF kosong = stok kasir. Nama produk mengikuti file; produk baru dibuat otomatis dan harganya dari Database Harga.
@@ -778,33 +829,22 @@ async function viewStok() {
       <label>File SN (.xlsx/.csv)</label>
       <input type="file" id="s-sn-file" accept=".xlsx,.xls,.csv">
       <div id="s-sn-preview"></div>
-      <details><summary>Cara manual: tempel SN untuk satu produk & satu SF</summary>
-        <label>Produk</label><select id="s-manual-product">
-          ${data.products.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}
-        </select>
-        <label>SN ini untuk SF</label><select id="s-manual-sf">
-          <option value="">Stok kasir (tanpa SF)</option>
-          ${usersData.sfMembers.map((m) => `<option value="${m.id}">${esc(m.name)}</option>`).join('')}
-        </select>
-        <label>Daftar SN (satu per baris; boleh SN,MSISDN)</label>
-        <textarea id="s-manual-text" rows="6" placeholder="8962101234567890101,081234567801"></textarea>
-        <button class="primary" id="s-manual-save">Simpan SN manual</button>
-      </details>
     </div>
     <h2>Daftar SN</h2>
     <div class="card">
       <label>Cari SN / MSISDN</label><input id="s-sn-q" placeholder="Enter untuk cari">
       <div id="s-sn-list"><p class="muted">Memuat…</p></div>
     </div>
-    <div class="card"><h3 style="margin-top:0">Riwayat mutasi stok</h3>
+    ${isAdmin ? `<div class="card"><h3 style="margin-top:0">Riwayat mutasi stok</h3>
       ${data.moves.map((m) => `<div class="list-item"><div class="grow">
         <b>${esc(m.product_name)}</b> · ${esc(m.type)} ${m.qty > 0 ? '+' : ''}${num(m.qty)}<br>
         <span class="small muted">${esc(m.created_at)} UTC · ${esc(m.note)}</span>
       </div></div>`).join('') || '<p class="muted">Belum ada mutasi.</p>'}
-    </div>`;
+    </div>` : ''}`;
   bindHeader();
+  document.getElementById('s-regency')?.addEventListener('change', (e) => { stokRegency = e.target.value; viewStok(); });
   const loadSerials = async (q = '') => {
-    const d = await api('/api/serials?q=' + encodeURIComponent(q));
+    const d = await api('/api/serials?regency=' + encodeURIComponent(stokRegency) + '&q=' + encodeURIComponent(q));
     document.getElementById('s-sn-list').innerHTML = d.serials.map((s) => `<div class="list-item">
       <input type="checkbox" class="sn-check" value="${s.id}" ${s.status === 'available' ? '' : 'disabled'} style="width:auto;margin:0">
       <div class="grow"><b>${esc(s.sn)}</b>${s.msisdn ? ' · ' + esc(s.msisdn) : ''}<br>
@@ -869,7 +909,7 @@ async function viewStok() {
       } catch (e) { toast(e.message, true); }
     });
   };
-  document.getElementById('s-product-add').addEventListener('click', () => productForm());
+  document.getElementById('s-product-add')?.addEventListener('click', () => productForm());
   $app.querySelectorAll('[data-product-edit]').forEach((b) => b.addEventListener('click', () =>
     productForm(data.products.find((p) => p.id == b.dataset.productEdit))));
   $app.querySelectorAll('[data-product-del]').forEach((b) => b.addEventListener('click', async () => {
@@ -985,14 +1025,36 @@ async function viewStok() {
       });
     } catch (err) { toast(err.message, true); }
   });
-  document.getElementById('s-manual-save').addEventListener('click', async () => {
+  const newSnBody = async (preview) => {
+    const productId = document.getElementById('s-new-product').value;
+    const sfMemberId = document.getElementById('s-new-sf').value || null;
+    if (!productId) throw new Error('Pilih produk dulu dari dropdown.');
+    if (!isAdmin && !sfMemberId) throw new Error('Pilih SF dulu dari dropdown.');
+    const file = document.getElementById('s-new-file').files[0];
+    const text = document.getElementById('s-new-text').value.trim();
+    if (!file && !text) throw new Error('Upload file SN+MSISDN atau tempel daftar SN dulu.');
+    const body = { productId, sfMemberId, preview };
+    if (file) body.dataBase64 = await fileToBase64(file);
+    else body.text = text;
+    return body;
+  };
+  document.getElementById('s-new-check').addEventListener('click', async () => {
     try {
-      const r = await api('/api/upload/serials-manual', { method: 'POST', body: {
-        productId: document.getElementById('s-manual-product').value,
-        sfMemberId: document.getElementById('s-manual-sf').value || null,
-        text: document.getElementById('s-manual-text').value,
-      } });
-      toast(`${num(r.inserted)} SN tersimpan, ${num(r.skipped)} dilewati.`);
+      const r = await api('/api/upload/serials-manual', { method: 'POST', body: await newSnBody(true) });
+      document.getElementById('s-new-preview').innerHTML = `
+        <p><b>${esc(r.productName)}</b> untuk <b>${esc(r.sfName)}</b> · Harga jual ${rp(r.price)} · Modal ${rp(r.cost)}
+        ${r.priced ? '(dari Database Harga)' : '<span class="warn">(belum ada di Database Harga)</span>'}</p>
+        <p>Terbaca <b>${num(r.total)}</b> baris — <b class="ok-text">${num(r.ready)} SN siap disimpan</b>,
+        ${num(r.invalid)} tidak valid, ${num(r.duplicate)} dobel.</p>
+        ${(r.warnings || []).map((w) => `<p class="small warn">${esc(w)}</p>`).join('')}
+        ${r.problems.length ? `<details><summary>Baris bermasalah</summary>
+          ${r.problems.map((x) => `<div class="small muted">${esc(x.sn)} · ${esc(x.reason)}</div>`).join('')}</details>` : ''}`;
+    } catch (e) { toast(e.message, true); }
+  });
+  document.getElementById('s-new-save').addEventListener('click', async () => {
+    try {
+      const r = await api('/api/upload/serials-manual', { method: 'POST', body: await newSnBody(false) });
+      toast(`${num(r.inserted)} SN ${r.productName} tersimpan untuk ${r.sfName}, ${num(r.skipped)} dilewati.`);
       viewStok();
     } catch (e) { toast(e.message, true); }
   });
@@ -1004,7 +1066,8 @@ async function viewPengguna() {
   $app.innerHTML = headerHtml('Pengguna') + `
     <h2>Akun tim</h2>
     <div class="card">
-      <p class="small muted">Admin membuka semua menu · Admin Gudang hanya menu Stok & Outlet (input/setting stok, harga, data outlet) ·
+      <p class="small muted">Admin membuka semua menu · Admin Gudang hanya menu Stok & Outlet kabupaten tugasnya
+      (wajib kabupaten, satu gudang aktif per kabupaten) ·
       kasir hanya menu Kasir (wajib kabupaten tugas, satu kasir aktif per kabupaten) ·
       SF hanya menu Jualan SF (dikaitkan ke anggota SF).</p>
       <button class="ghost" id="u-add">+ Tambah user</button>
@@ -1012,7 +1075,7 @@ async function viewPengguna() {
       ${data.users.map((u) => `<div class="list-item"><div class="grow">
         <b>${esc(u.name || u.username)}</b> <span class="badge ${u.role === 'admin' ? 'red' : u.role === 'gudang' ? 'amber' : u.role === 'kasir' ? 'blue' : 'green'}">${esc(ROLE_LABEL[u.role] || u.role)}</span>
         ${u.active ? '' : '<span class="badge amber">Nonaktif</span>'}<br>
-        <span class="small muted">@${esc(u.username)}${u.sfName ? ' · SF ' + esc(u.sfName) : ''}${u.regency ? ' · Kabupaten ' + esc(u.regency) : ''}${u.role === 'kasir' && !u.regency ? ' · <span class="warn">kabupaten belum diatur</span>' : ''}</span>
+        <span class="small muted">@${esc(u.username)}${u.sfName ? ' · SF ' + esc(u.sfName) : ''}${u.regency ? ' · Kabupaten ' + esc(u.regency) : ''}${(u.role === 'kasir' || u.role === 'gudang') && !u.regency ? ' · <span class="warn">kabupaten belum diatur</span>' : ''}</span>
       </div>
       <button class="ghost small shrink" data-user-edit="${u.id}">Ubah</button>
       <button class="danger small shrink" data-user-del="${u.id}">Hapus</button></div>`).join('')}
@@ -1027,7 +1090,7 @@ async function viewPengguna() {
       <input id="u-password" type="password" autocomplete="new-password">
       <label>Role</label><select id="u-role">
         <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin — semua menu</option>
-        <option value="gudang" ${u.role === 'gudang' ? 'selected' : ''}>Admin Gudang — hanya menu Stok & Outlet</option>
+        <option value="gudang" ${u.role === 'gudang' ? 'selected' : ''}>Admin Gudang — Stok & Outlet kabupatennya</option>
         <option value="kasir" ${u.role === 'kasir' ? 'selected' : ''}>Kasir — hanya menu Kasir</option>
         <option value="sf" ${u.role === 'sf' ? 'selected' : ''}>SF — hanya menu Jualan SF</option>
       </select>
@@ -1035,14 +1098,17 @@ async function viewPengguna() {
         <option value="">— Pilih anggota SF —</option>
         ${data.sfMembers.map((m) => `<option value="${m.id}" ${m.id === u.sfMemberId ? 'selected' : ''}>${esc(m.name)}${m.regency ? ' · ' + esc(m.regency) : ''}</option>`).join('')}
       </select></div>
-      <div id="u-reg-wrap"><label>Kabupaten tugas kasir</label><input id="u-reg" value="${esc(u.regency || '')}" placeholder="Gianyar / Karangasem / Bangli / Klungkung"></div>
+      <div id="u-reg-wrap"><label id="u-reg-label">Kabupaten tugas</label><input id="u-reg" value="${esc(u.regency || '')}" placeholder="Gianyar / Karangasem / Bangli / Klungkung"></div>
       <label><input type="checkbox" id="u-active" ${u.active === false ? '' : 'checked'} style="width:auto"> Aktif</label>
       <div class="row" style="margin-top:10px"><button class="primary" id="u-save">Simpan</button>
       <button class="ghost shrink" onclick="document.getElementById('modal-back').remove()">Batal</button></div>`);
     const sync = () => {
       const role = box.querySelector('#u-role').value;
       box.querySelector('#u-sf-wrap').style.display = role === 'sf' ? '' : 'none';
-      box.querySelector('#u-reg-wrap').style.display = role === 'kasir' ? '' : 'none';
+      box.querySelector('#u-reg-wrap').style.display = (role === 'kasir' || role === 'gudang') ? '' : 'none';
+      box.querySelector('#u-reg-label').textContent = role === 'gudang'
+        ? 'Kabupaten tugas Admin Gudang (satu gudang aktif per kabupaten)'
+        : 'Kabupaten tugas kasir (satu kasir aktif per kabupaten)';
     };
     box.querySelector('#u-role').addEventListener('change', sync);
     sync();

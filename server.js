@@ -86,7 +86,7 @@ CREATE TABLE IF NOT EXISTS sales (
   outlet_name TEXT NOT NULL DEFAULT '', regency TEXT NOT NULL DEFAULT '',
   product_id INTEGER REFERENCES products(id), product_name TEXT NOT NULL DEFAULT '',
   category TEXT NOT NULL DEFAULT '', qty INTEGER NOT NULL DEFAULT 0,
-  unit_price INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0,
+  unit_price INTEGER NOT NULL DEFAULT 0, unit_cost INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0,
   payment_method TEXT NOT NULL DEFAULT 'Tunai', note TEXT NOT NULL DEFAULT '',
   sold_by INTEGER, sale_date TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS serials (
@@ -122,6 +122,17 @@ CREATE TABLE IF NOT EXISTS stock_moves (
       COMMIT;
       PRAGMA foreign_keys = ON;
     `);
+  }
+}
+
+// Migrasi: snapshot harga modal per transaksi. Penjualan lama diisi harga
+// modal produk saat ini (perkiraan terbaik); penjualan baru selalu snapshot.
+{
+  const cols = db.prepare('PRAGMA table_info(sales)').all().map((c) => c.name);
+  if (!cols.includes('unit_cost')) {
+    db.exec('ALTER TABLE sales ADD COLUMN unit_cost INTEGER NOT NULL DEFAULT 0');
+    db.exec(`UPDATE sales SET unit_cost = COALESCE(
+      (SELECT cost FROM products WHERE products.id = sales.product_id), 0)`);
   }
 }
 
@@ -177,6 +188,22 @@ function requireRole(...roles) {
 function publicUser(u) {
   return { id: u.id, username: u.username, name: u.name, role: u.role, sfMemberId: u.sf_member_id, regency: u.regency, active: !!u.active };
 }
+// Kabupaten dibandingkan tanpa spasi/kapital: "Karang Asem" = "Karangasem".
+const regKey = (v) => clean(v).toLowerCase().replace(/[^a-z0-9]/g, '');
+// Kabupaten yang berlaku untuk gudang: server memaksa kabupaten tugasnya;
+// admin boleh memilih (?regency= / body.regency) untuk melihat seperti gudang.
+function gudangRegency(req) {
+  if (req.user.role === 'gudang') return req.user.regency || '';
+  return clean(req.query.regency || (req.body && req.body.regency) || '');
+}
+function requireGudangRegency(req, res) {
+  if (req.user.role === 'gudang' && !clean(req.user.regency)) {
+    err(res, 403, 'Kabupaten tugas Admin Gudang belum diatur admin. Hubungi admin utama.');
+    return false;
+  }
+  return true;
+}
+const sfInRegency = (member, regency) => !!member && regKey(member.regency) === regKey(regency);
 function startSession(res, userId) {
   const token = newToken();
   db.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)')
@@ -364,19 +391,20 @@ app.post('/api/users', requireRole('admin'), (req, res) => {
   const active = b.active === false ? 0 : 1;
   if (!username || !['admin', 'gudang', 'kasir', 'sf'].includes(role)) return err(res, 400, 'Username dan role wajib benar.');
   if (role === 'sf' && !sfMemberId) return err(res, 400, 'Role SF wajib dikaitkan ke anggota SF.');
-  if (role === 'kasir') {
-    if (!regency) return err(res, 400, 'Role kasir wajib punya kabupaten tugas.');
+  if (role === 'kasir' || role === 'gudang') {
+    const label = role === 'kasir' ? 'kasir' : 'Admin Gudang';
+    if (!regency) return err(res, 400, `Role ${label} wajib punya kabupaten tugas.`);
     if (active) {
-      const clash = db.prepare("SELECT id FROM users WHERE role = 'kasir' AND active = 1 AND lower(regency) = lower(?) AND id IS NOT ?")
-        .get(regency, id);
-      if (clash) return err(res, 400, `Sudah ada kasir aktif untuk kabupaten ${regency}. Satu kasir aktif per kabupaten.`);
+      const clash = db.prepare('SELECT id, regency FROM users WHERE role = ? AND active = 1 AND id IS NOT ?')
+        .all(role, id).find((u) => regKey(u.regency) === regKey(regency));
+      if (clash) return err(res, 400, `Sudah ada ${label} aktif untuk kabupaten ${regency}. Satu ${label} aktif per kabupaten.`);
     }
   }
   const dup = db.prepare('SELECT id FROM users WHERE lower(username) = lower(?) AND id IS NOT ?').get(username, id);
   if (dup) return err(res, 400, 'Username sudah dipakai.');
   if (id) {
     db.prepare('UPDATE users SET username=?, name=?, role=?, sf_member_id=?, regency=?, active=? WHERE id=?')
-      .run(username, name, role, role === 'sf' ? sfMemberId : null, role === 'kasir' ? regency : '', active, id);
+      .run(username, name, role, role === 'sf' ? sfMemberId : null, (role === 'kasir' || role === 'gudang') ? regency : '', active, id);
     if (b.password) {
       if (String(b.password).length < 8) return err(res, 400, 'Password minimal 8 karakter.');
       const salt = crypto.randomBytes(16).toString('hex');
@@ -390,7 +418,7 @@ app.post('/api/users', requireRole('admin'), (req, res) => {
   const salt = crypto.randomBytes(16).toString('hex');
   const info = db.prepare('INSERT INTO users(username,name,pass_hash,salt,role,sf_member_id,regency,active) VALUES(?,?,?,?,?,?,?,?)')
     .run(username, name, hashPassword(String(b.password), salt), salt, role,
-      role === 'sf' ? sfMemberId : null, role === 'kasir' ? regency : '', active);
+      role === 'sf' ? sfMemberId : null, (role === 'kasir' || role === 'gudang') ? regency : '', active);
   res.json({ ok: true, id: Number(info.lastInsertRowid) });
 });
 app.delete('/api/users/:id', requireRole('admin'), (req, res) => {
@@ -424,18 +452,25 @@ app.post('/api/settings', requireRole('admin'), (req, res) => {
 
 // ---------- Stok (admin & Admin Gudang): produk, database harga, SN ----------
 app.get('/api/products', requireRole('admin', 'gudang'), (req, res) => {
+  if (!requireGudangRegency(req, res)) return;
+  const regency = gudangRegency(req); // '' = admin melihat semua
   const products = db.prepare('SELECT * FROM products ORDER BY category, name').all();
   const prices = db.prepare('SELECT * FROM product_prices ORDER BY name').all();
-  const moves = db.prepare(
+  // Mutasi stok manual bersama hanya admin utama.
+  const moves = req.user.role === 'admin' ? db.prepare(
     'SELECT sm.*, p.name product_name FROM stock_moves sm JOIN products p ON p.id = sm.product_id ORDER BY sm.id DESC LIMIT 50'
-  ).all();
-  const serialCounts = db.prepare(
+  ).all() : [];
+  let sfMembers = db.prepare('SELECT * FROM sf_members ORDER BY name').all();
+  if (regency) sfMembers = sfMembers.filter((m) => sfInRegency(m, regency));
+  const memberIds = new Set(sfMembers.map((m) => m.id));
+  let serialCounts = db.prepare(
     `SELECT product_id, sf_member_id, COUNT(*) c FROM serials WHERE status = 'available' GROUP BY product_id, sf_member_id`
   ).all();
-  const sfMembers = db.prepare('SELECT * FROM sf_members ORDER BY name').all();
-  res.json({ ok: true, products, prices, moves, serialCounts, sfMembers });
+  if (regency) serialCounts = serialCounts.filter((c) => c.sf_member_id && memberIds.has(c.sf_member_id));
+  const regencies = [...new Set(db.prepare("SELECT regency FROM sf_members WHERE regency <> ''").all().map((r) => r.regency))].sort();
+  res.json({ ok: true, products, prices, moves, serialCounts, sfMembers, regency, regencies });
 });
-app.post('/api/products', requireRole('admin', 'gudang'), (req, res) => {
+app.post('/api/products', requireRole('admin'), (req, res) => {
   const b = req.body;
   const id = b.id ? Number(b.id) : null;
   const name = clean(b.name);
@@ -459,11 +494,12 @@ app.post('/api/products', requireRole('admin', 'gudang'), (req, res) => {
     .run(name, toInt(b.price), toInt(b.cost));
   res.json({ ok: true, id: productId });
 });
-app.delete('/api/products/:id', requireRole('admin', 'gudang'), (req, res) => {
+app.delete('/api/products/:id', requireRole('admin'), (req, res) => {
   db.prepare('DELETE FROM products WHERE id = ?').run(Number(req.params.id));
   res.json({ ok: true });
 });
 app.post('/api/prices', requireRole('admin', 'gudang'), (req, res) => {
+  if (!requireGudangRegency(req, res)) return;
   const id = req.body.id ? Number(req.body.id) : null;
   const name = clean(req.body.name);
   if (!name) return err(res, 400, 'Nama produk wajib diisi.');
@@ -476,10 +512,12 @@ app.post('/api/prices', requireRole('admin', 'gudang'), (req, res) => {
   res.json({ ok: true });
 });
 app.delete('/api/prices/:id', requireRole('admin', 'gudang'), (req, res) => {
+  if (!requireGudangRegency(req, res)) return;
   db.prepare('DELETE FROM product_prices WHERE id = ?').run(Number(req.params.id));
   res.json({ ok: true });
 });
 app.post('/api/prices/seed', requireRole('admin', 'gudang'), (req, res) => {
+  if (!requireGudangRegency(req, res)) return;
   const rows = db.prepare('SELECT * FROM products WHERE price > 0').all();
   let added = 0;
   for (const p of rows) {
@@ -490,7 +528,7 @@ app.post('/api/prices/seed', requireRole('admin', 'gudang'), (req, res) => {
   }
   res.json({ ok: true, added });
 });
-app.post('/api/stock/adjust', requireRole('admin', 'gudang'), (req, res) => {
+app.post('/api/stock/adjust', requireRole('admin'), (req, res) => {
   const productId = Number(req.body.productId), type = clean(req.body.type), qty = toInt(req.body.qty);
   const product = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
   if (!product) return err(res, 404, 'Produk tidak ditemukan.');
@@ -516,18 +554,26 @@ app.post('/api/stock/adjust', requireRole('admin', 'gudang'), (req, res) => {
   res.json({ ok: true, stock: product.stock + delta });
 });
 app.get('/api/serials', requireRole('admin', 'gudang'), (req, res) => {
+  if (!requireGudangRegency(req, res)) return;
+  const regency = gudangRegency(req);
   const q = clean(req.query.q);
-  const rows = db.prepare(
-    `SELECT s.*, p.name product_name, m.name sf_name FROM serials s
+  let rows = db.prepare(
+    `SELECT s.*, p.name product_name, m.name sf_name, m.regency sf_regency FROM serials s
      JOIN products p ON p.id = s.product_id LEFT JOIN sf_members m ON m.id = s.sf_member_id
      WHERE (? = '' OR s.sn LIKE '%' || ? || '%' OR s.msisdn LIKE '%' || ? || '%')
-     ORDER BY s.id DESC LIMIT 300`
+     ORDER BY s.id DESC LIMIT 1000`
   ).all(q, q, q);
-  res.json({ ok: true, serials: rows });
+  if (regency) rows = rows.filter((r) => r.sf_member_id && regKey(r.sf_regency) === regKey(regency));
+  res.json({ ok: true, serials: rows.slice(0, 300) });
 });
 app.delete('/api/serials/:id', requireRole('admin', 'gudang'), (req, res) => {
+  if (!requireGudangRegency(req, res)) return;
   const s = db.prepare('SELECT * FROM serials WHERE id = ?').get(Number(req.params.id));
   if (!s) return err(res, 404, 'SN tidak ditemukan.');
+  if (req.user.role === 'gudang') {
+    const member = s.sf_member_id ? db.prepare('SELECT * FROM sf_members WHERE id = ?').get(s.sf_member_id) : null;
+    if (!sfInRegency(member, req.user.regency)) return err(res, 403, 'SN ini bukan milik SF kabupaten Anda.');
+  }
   if (s.status !== 'available') return err(res, 400, 'Hanya SN tersedia yang bisa dihapus.');
   db.exec('BEGIN');
   db.prepare('DELETE FROM serials WHERE id = ?').run(s.id);
@@ -536,9 +582,21 @@ app.delete('/api/serials/:id', requireRole('admin', 'gudang'), (req, res) => {
   res.json({ ok: true });
 });
 app.post('/api/serials/reassign', requireRole('admin', 'gudang'), (req, res) => {
+  if (!requireGudangRegency(req, res)) return;
   const ids = Array.isArray(req.body.ids) ? req.body.ids.map(Number).filter(Boolean) : [];
   const target = req.body.sfMemberId ? Number(req.body.sfMemberId) : null;
   if (!ids.length) return err(res, 400, 'Pilih SN yang akan dipindahkan.');
+  if (req.user.role === 'gudang') {
+    const targetMember = target ? db.prepare('SELECT * FROM sf_members WHERE id = ?').get(target) : null;
+    if (!sfInRegency(targetMember, req.user.regency)) {
+      return err(res, 403, 'Admin Gudang hanya bisa memindahkan SN ke SF kabupatennya.');
+    }
+    for (const id of ids) {
+      const s = db.prepare('SELECT * FROM serials WHERE id = ?').get(id);
+      const member = s && s.sf_member_id ? db.prepare('SELECT * FROM sf_members WHERE id = ?').get(s.sf_member_id) : null;
+      if (!sfInRegency(member, req.user.regency)) return err(res, 403, 'Ada SN yang bukan milik SF kabupaten Anda.');
+    }
+  }
   const stmt = db.prepare("UPDATE serials SET sf_member_id = ? WHERE id = ? AND status = 'available'");
   let moved = 0;
   for (const id of ids) moved += Number(stmt.run(target, id).changes);
@@ -547,6 +605,7 @@ app.post('/api/serials/reassign', requireRole('admin', 'gudang'), (req, res) => 
 
 // ---------- Upload: database harga ----------
 app.post('/api/upload/prices', requireRole('admin', 'gudang'), (req, res) => {
+  if (!requireGudangRegency(req, res)) return;
   let records;
   try {
     records = mapColumns(readRows(req.body), {
@@ -575,7 +634,7 @@ app.post('/api/upload/prices', requireRole('admin', 'gudang'), (req, res) => {
 });
 
 // ---------- Upload: SN dari file ----------
-function analyzeSerialRows(records) {
+function analyzeSerialRows(records, scopeRegency = '') {
   const seen = new Set();
   const rows = [], warnings = [];
   for (const r of records) {
@@ -591,7 +650,12 @@ function analyzeSerialRows(records) {
       const { member, ambiguous } = matchSfMember(sfName);
       if (ambiguous) { row.status = 'invalid'; row.reason = `Nama SF "${sfName}" ambigu (mirip beberapa anggota)`; }
       else if (!member) { row.status = 'invalid'; row.reason = `Nama SF "${sfName}" tidak cocok dengan anggota SF mana pun`; }
+      else if (scopeRegency && !sfInRegency(member, scopeRegency)) {
+        row.status = 'invalid'; row.reason = `SF "${sfName}" bukan kabupaten ${scopeRegency}, tidak dimasukkan`;
+      }
       else row.sfMemberId = member.id;
+    } else if (scopeRegency) {
+      row.status = 'invalid'; row.reason = 'Nama SF kosong (stok kasir) hanya bisa diupload admin utama';
     }
     if (row.status === 'ok' && !msisdn && /perdana/i.test(name)) warnings.push(`Perdana tanpa MSISDN: ${name} · ${sn}`);
     seen.add(sn);
@@ -600,6 +664,7 @@ function analyzeSerialRows(records) {
   return { rows, warnings };
 }
 app.post('/api/upload/serials-file', requireRole('admin', 'gudang'), (req, res) => {
+  if (!requireGudangRegency(req, res)) return;
   let records;
   try {
     records = mapColumns(readRows(req.body), {
@@ -609,7 +674,7 @@ app.post('/api/upload/serials-file', requireRole('admin', 'gudang'), (req, res) 
       sf: ['nama sf', 'sf'],
     }).records;
   } catch (e) { return err(res, 400, e.message); }
-  const { rows, warnings } = analyzeSerialRows(records);
+  const { rows, warnings } = analyzeSerialRows(records, req.user.role === 'gudang' ? req.user.regency : '');
   const okRows = rows.filter((r) => r.status === 'ok');
   const perProduct = {};
   const perSf = {};
@@ -650,21 +715,52 @@ app.post('/api/upload/serials-file', requireRole('admin', 'gudang'), (req, res) 
   } catch (e) { db.exec('ROLLBACK'); throw e; }
   res.json({ ok: true, inserted, createdProducts: [...new Set(createdProducts)], ...summary });
 });
-// Upload SN manual: tempel teks, satu produk, satu SF (atau stok kasir).
+// Upload SN cara baru: petugas memilih produk (dropdown) dan SF (dropdown),
+// lalu hanya mengupload/tempel SN + MSISDN. SN otomatis tercatat sebagai
+// produk + SF terpilih, harga mengikuti Database Harga.
 app.post('/api/upload/serials-manual', requireRole('admin', 'gudang'), (req, res) => {
+  if (!requireGudangRegency(req, res)) return;
   const productId = Number(req.body.productId);
   const sfMemberId = req.body.sfMemberId ? Number(req.body.sfMemberId) : null;
   const product = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
-  if (!product) return err(res, 404, 'Produk tidak ditemukan.');
-  const lines = String(req.body.text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const records = lines.map((line) => {
-    const parts = line.split(/[\t,;]/).map((s) => s.trim());
-    return { name: product.name, sn: parts[0] || '', msisdn: parts[1] || '', sf: '' };
-  });
-  const { rows } = analyzeSerialRows(records);
+  if (!product) return err(res, 404, 'Produk tidak ditemukan. Pilih produk dari dropdown.');
+  const member = sfMemberId ? db.prepare('SELECT * FROM sf_members WHERE id = ?').get(sfMemberId) : null;
+  if (sfMemberId && !member) return err(res, 404, 'Anggota SF tidak ditemukan. Pilih SF dari dropdown.');
+  if (req.user.role === 'gudang' && !sfInRegency(member, req.user.regency)) {
+    return err(res, 403, `Admin Gudang ${req.user.regency} hanya bisa upload SN untuk SF kabupatennya.`);
+  }
+  let records;
+  if (req.body.dataBase64) {
+    // File dua kolom SN | MSISDN (header boleh ada).
+    let fileRecords;
+    try {
+      fileRecords = mapColumns(readRows(req.body), {
+        sn: ['sn', 'nomor serial', 'serial', 'serial number'],
+        msisdn: ['msisdn', 'nomor', 'no hp', 'nomor hp'],
+      }).records;
+    } catch (e) { return err(res, 400, e.message); }
+    records = fileRecords.map((r) => ({ name: product.name, sn: r.sn, msisdn: r.msisdn, sf: member ? member.name : '' }));
+  } else {
+    const lines = String(req.body.text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    records = lines.map((line) => {
+      const parts = line.split(/[\t,;]/).map((s) => s.trim());
+      return { name: product.name, sn: parts[0] || '', msisdn: parts[1] || '', sf: member ? member.name : '' };
+    });
+  }
+  const { rows, warnings } = analyzeSerialRows(records, req.user.role === 'gudang' ? req.user.regency : '');
   const okRows = rows.filter((r) => r.status === 'ok');
+  const priceEntry = priceForProductName(product.name);
+  const priceInfo = {
+    productName: product.name, sfName: member ? member.name : '(stok kasir)',
+    price: priceEntry ? priceEntry.price : product.price,
+    cost: priceEntry ? priceEntry.cost : product.cost,
+    priced: !!priceEntry,
+  };
   if (req.body.preview) {
-    return res.json({ ok: true, preview: true, total: rows.length, ready: okRows.length, problems: rows.filter((r) => r.status !== 'ok').slice(0, 30) });
+    return res.json({ ok: true, preview: true, total: rows.length, ready: okRows.length,
+      invalid: rows.filter((r) => r.status === 'invalid').length,
+      duplicate: rows.filter((r) => r.status === 'duplicate').length,
+      warnings, ...priceInfo, problems: rows.filter((r) => r.status !== 'ok').slice(0, 30) });
   }
   db.exec('BEGIN');
   try {
@@ -679,29 +775,47 @@ app.post('/api/upload/serials-manual', requireRole('admin', 'gudang'), (req, res
     }
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
-  res.json({ ok: true, inserted: okRows.length, skipped: rows.length - okRows.length });
+  res.json({ ok: true, inserted: okRows.length, skipped: rows.length - okRows.length, ...priceInfo });
 });
 
 // ---------- Database Outlet (admin & Admin Gudang) ----------
 app.get('/api/outlets', requireRole('admin', 'gudang'), (req, res) => {
+  if (!requireGudangRegency(req, res)) return;
+  const regency = gudangRegency(req);
   const sf = clean(req.query.sf);
   const q = clean(req.query.q);
-  const rows = db.prepare(
+  let rows = db.prepare(
     `SELECT o.*, m.name member_name FROM outlets o LEFT JOIN sf_members m ON m.id = o.sf_member_id
      WHERE (? = '' OR o.sf_name = ? OR m.name = ?)
        AND (? = '' OR o.name LIKE '%' || ? || '%' OR o.external_id LIKE '%' || ? || '%')
-     ORDER BY o.name LIMIT 500`
+     ORDER BY o.name`
   ).all(sf, sf, sf, q, q, q);
-  const total = db.prepare('SELECT COUNT(*) c FROM outlets').get().c;
-  const sfNames = db.prepare("SELECT DISTINCT sf_name FROM outlets WHERE sf_name <> '' ORDER BY sf_name").all().map((r) => r.sf_name);
-  res.json({ ok: true, outlets: rows, total, sfNames });
+  if (regency) rows = rows.filter((o) => regKey(o.regency) === regKey(regency));
+  const all = db.prepare('SELECT regency, sf_name FROM outlets').all()
+    .filter((o) => !regency || regKey(o.regency) === regKey(regency));
+  const sfNames = [...new Set(all.map((o) => o.sf_name).filter(Boolean))].sort();
+  const regencies = [...new Set(db.prepare("SELECT regency FROM outlets WHERE regency <> ''").all().map((r) => r.regency))].sort();
+  res.json({ ok: true, outlets: rows.slice(0, 500), total: all.length, sfNames, regency, regencies });
 });
 app.post('/api/outlets', requireRole('admin', 'gudang'), (req, res) => {
+  if (!requireGudangRegency(req, res)) return;
   const b = req.body;
   const id = b.id ? Number(b.id) : null;
   const name = clean(b.name), sfName = clean(b.sfName);
   if (!name) return err(res, 400, 'Nama outlet wajib diisi.');
+  if (req.user.role === 'gudang') {
+    if (id) {
+      const old = db.prepare('SELECT * FROM outlets WHERE id = ?').get(id);
+      if (!old || regKey(old.regency) !== regKey(req.user.regency)) {
+        return err(res, 403, 'Outlet ini bukan kabupaten Anda.');
+      }
+    }
+    b.regency = req.user.regency; // kabupaten dipaksa server
+  }
   const { member } = matchSfMember(sfName);
+  if (req.user.role === 'gudang' && member && !sfInRegency(member, req.user.regency)) {
+    return err(res, 403, `SF "${sfName}" bukan kabupaten ${req.user.regency}.`);
+  }
   const fields = [clean(b.externalId), name, clean(b.regency), member ? member.id : null, sfName, clean(b.address), b.active === false ? 0 : 1];
   if (id) {
     db.prepare('UPDATE outlets SET external_id=?,name=?,regency=?,sf_member_id=?,sf_name=?,address=?,active=? WHERE id=?').run(...fields, id);
@@ -711,10 +825,18 @@ app.post('/api/outlets', requireRole('admin', 'gudang'), (req, res) => {
   res.json({ ok: true, id: Number(info.lastInsertRowid) });
 });
 app.delete('/api/outlets/:id', requireRole('admin', 'gudang'), (req, res) => {
+  if (!requireGudangRegency(req, res)) return;
+  if (req.user.role === 'gudang') {
+    const old = db.prepare('SELECT * FROM outlets WHERE id = ?').get(Number(req.params.id));
+    if (!old || regKey(old.regency) !== regKey(req.user.regency)) {
+      return err(res, 403, 'Outlet ini bukan kabupaten Anda.');
+    }
+  }
   db.prepare('DELETE FROM outlets WHERE id = ?').run(Number(req.params.id));
   res.json({ ok: true });
 });
 app.post('/api/upload/outlets', requireRole('admin', 'gudang'), (req, res) => {
+  if (!requireGudangRegency(req, res)) return;
   let records;
   try {
     records = mapColumns(readRows(req.body), {
@@ -724,9 +846,13 @@ app.post('/api/upload/outlets', requireRole('admin', 'gudang'), (req, res) => {
       sf: ['nama sf', 'sf'],
     }).records;
   } catch (e) { return err(res, 400, e.message); }
-  const valid = records.filter((r) => r.name);
+  const scope = req.user.role === 'gudang' ? req.user.regency : '';
+  const named = records.filter((r) => r.name);
+  const valid = scope ? named.filter((r) => regKey(r.regency) === regKey(scope)) : named;
+  const skippedOtherRegency = named.length - valid.length;
   if (req.body.preview) {
-    return res.json({ ok: true, preview: true, total: records.length, valid: valid.length, sample: valid.slice(0, 10) });
+    return res.json({ ok: true, preview: true, total: records.length, valid: valid.length,
+      skippedOtherRegency, regency: scope, sample: valid.slice(0, 10) });
   }
   let inserted = 0, updated = 0, existing = 0;
   const createdMembers = [];
@@ -771,7 +897,7 @@ app.post('/api/upload/outlets', requireRole('admin', 'gudang'), (req, res) => {
     }
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
-  res.json({ ok: true, inserted, updated, existing, createdMembers, total: records.length });
+  res.json({ ok: true, inserted, updated, existing, createdMembers, skippedOtherRegency, total: records.length });
 });
 
 // ---------- Jualan SF ----------
@@ -844,7 +970,7 @@ function validatePayment(method) {
   return m;
 }
 // Catat penjualan multi-produk di satu outlet. items: [{productId, qty, serialIds?}]
-function recordSfSale(user, sfId, outletId, items, paymentMethod, note) {
+function recordSfSale(user, sfId, outletId, items, paymentMethod, note, priceOverrides = {}) {
   const outlet = db.prepare('SELECT * FROM outlets WHERE id = ?').get(outletId);
   if (!outlet) throw new Error('Outlet tidak ditemukan.');
   if (outlet.sf_member_id !== sfId) throw new Error('Outlet ini bukan milik SF tersebut.');
@@ -872,12 +998,17 @@ function recordSfSale(user, sfId, outletId, items, paymentMethod, note) {
       if (serials.length < qty) throw new Error(`SN ${product.name} milik SF ini hanya tersedia ${serials.length}.`);
     }
     const qty = serials.length;
+    // Snapshot harga jual + modal saat transaksi: perubahan harga sesudahnya
+    // tidak mengubah penjualan/rekap/laporan lama. Saat edit kunjungan lama,
+    // snapshot harga asal dipertahankan (priceOverrides).
+    const priced = applyPriceBook(product);
+    const snap = priceOverrides[product.id] || { unitPrice: priced.price, unitCost: priced.cost };
     const info = db.prepare(
       `INSERT INTO sales(visit_group,sf_member_id,outlet_id,outlet_name,regency,product_id,product_name,category,
-         qty,unit_price,total,payment_method,note,sold_by,sale_date)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+         qty,unit_price,unit_cost,total,payment_method,note,sold_by,sale_date)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
     ).run(group, sfId, outlet.id, outlet.name, outlet.regency, product.id, product.name, product.category,
-      qty, product.price, qty * product.price, paymentMethod, note, user.id, today);
+      qty, snap.unitPrice, snap.unitCost, qty * snap.unitPrice, paymentMethod, note, user.id, today);
     const saleId = Number(info.lastInsertRowid);
     for (const s of serials) db.prepare("UPDATE serials SET status = 'sold', sale_id = ? WHERE id = ?").run(saleId, s.id);
     db.prepare('UPDATE products SET stock = MAX(stock - ?, 0) WHERE id = ?').run(qty, product.id);
@@ -919,9 +1050,11 @@ app.put('/api/sf/sales/:group', requireRole('admin', 'sf'), (req, res) => {
     assertCanEditVisit(req, visit);
     const sfId = visit[0].sf_member_id;
     const method = validatePayment(req.body.paymentMethod);
+    const priceOverrides = {};
+    for (const r of visit) priceOverrides[r.product_id] = { unitPrice: r.unit_price, unitCost: r.unit_cost };
     db.exec('BEGIN');
     releaseVisit(visit);
-    const result = recordSfSale(req.user, sfId, Number(req.body.outletId), req.body.items, method, clean(req.body.note));
+    const result = recordSfSale(req.user, sfId, Number(req.body.outletId), req.body.items, method, clean(req.body.note), priceOverrides);
     // Pertahankan tanggal asal bila admin mengoreksi penjualan lama.
     if (visit[0].sale_date !== todayWita()) {
       db.prepare('UPDATE sales SET sale_date = ? WHERE visit_group = ?').run(visit[0].sale_date, result.group);
@@ -1013,11 +1146,11 @@ app.get('/api/kasir/laporan.csv', requireRole('admin', 'kasir'), (req, res) => {
       ['Total Transfer', summary.transfer].map(esc).join(','),
       ['Total Finpay', summary.finpay].map(esc).join(','),
       '',
-      'Tanggal,Nama SF,Outlet,Kabupaten,Produk,Tipe,Qty,Harga Satuan,Total,Metode Pembayaran,SN,MSISDN,Catatan',
+      'Tanggal,Nama SF,Outlet,Kabupaten,Produk,Tipe,Qty,Harga Satuan,Harga Modal Satuan,Total,Total Modal,Metode Pembayaran,SN,MSISDN,Catatan',
     ];
     for (const s of [...sales].reverse()) {
       lines.push([s.sale_date, s.sf_name || '', s.outlet_name, s.regency, s.product_name, s.category, s.qty,
-        s.unit_price, s.total, s.payment_method,
+        s.unit_price, s.unit_cost, s.total, s.qty * s.unit_cost, s.payment_method,
         s.serials.map((x) => x.sn).join(' '), s.serials.map((x) => x.msisdn).filter(Boolean).join(' '), s.note].map(esc).join(','));
     }
     const slug = (regency || 'semua-kabupaten').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
@@ -1056,10 +1189,10 @@ app.get('/api/recap.csv', requireRole('admin'), (req, res) => {
   const month = clean(req.query.month) || todayWita().slice(0, 7);
   const sales = saleRowsWithSerials('substr(s.sale_date,1,7) = ?', [month]).reverse();
   const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const lines = ['Tanggal,Nama SF,Outlet,Kabupaten,Produk,Tipe,Qty,Harga Satuan,Total,Metode Pembayaran,SN,MSISDN,Catatan'];
+  const lines = ['Tanggal,Nama SF,Outlet,Kabupaten,Produk,Tipe,Qty,Harga Satuan,Harga Modal Satuan,Total,Total Modal,Metode Pembayaran,SN,MSISDN,Catatan'];
   for (const s of sales) {
     lines.push([s.sale_date, s.sf_name || '', s.outlet_name, s.regency, s.product_name, s.category, s.qty,
-      s.unit_price, s.total, s.payment_method,
+      s.unit_price, s.unit_cost, s.total, s.qty * s.unit_cost, s.payment_method,
       s.serials.map((x) => x.sn).join(' '), s.serials.map((x) => x.msisdn).filter(Boolean).join(' '), s.note].map(esc).join(','));
   }
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
