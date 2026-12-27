@@ -193,15 +193,14 @@ async function printVisit(group) {
       ['Catatan', first.note ? esc(first.note) : ''],
     ])}
     <table class="print-table">
-      <tr><th>Produk</th><th>SN / MSISDN</th><th class="num">Qty</th><th class="num">Harga</th><th class="num">Total</th></tr>
+      <tr><th>Produk</th><th class="num">Qty</th><th class="num">Harga</th><th class="num">Total</th></tr>
       ${rows.map((s) => `<tr>
         <td>${esc(s.product_name)}</td>
-        <td class="print-serial">${s.serials.map((x) => esc(x.sn) + (x.msisdn ? '<br>' + esc(x.msisdn) : '')).join('<br>') || '-'}</td>
         <td class="num">${num(s.qty)}</td>
         <td class="num">${rp(s.unit_price)}</td>
         <td class="num"><b>${rp(s.total)}</b></td>
       </tr>`).join('')}
-      <tr class="print-total-row"><td colspan="2">TOTAL</td><td class="num">${num(d.qty)}</td><td></td><td class="num">${rp(d.total)}</td></tr>
+      <tr class="print-total-row"><td>TOTAL</td><td class="num">${num(d.qty)}</td><td></td><td class="num">${rp(d.total)}</td></tr>
     </table>
     <div class="print-sign">
       <div>SF<br><br><br><span class="print-sign-line">${esc(first.sf_name || '')}</span></div>
@@ -236,17 +235,16 @@ async function printKasirReport() {
     </table>` : ''}
     <div class="print-section">Daftar transaksi</div>
     ${d.sales.length ? `<table class="print-table">
-      <tr><th>Tanggal</th><th>SF / Outlet</th><th>Produk</th><th>SN / MSISDN</th><th class="num">Qty</th><th class="num">Total</th><th>Metode</th></tr>
+      <tr><th>Tanggal</th><th>SF / Outlet</th><th>Produk</th><th class="num">Qty</th><th class="num">Total</th><th>Metode</th></tr>
       ${d.sales.map((s) => `<tr>
         <td>${esc(s.sale_date)}</td>
         <td>${esc(s.sf_name || '-')}<br><span class="print-dim">${esc(s.outlet_name)}${s.regency ? ' · ' + esc(s.regency) : ''}</span></td>
         <td>${esc(s.product_name)}</td>
-        <td class="print-serial">${s.serials.map((x) => esc(x.sn) + (x.msisdn ? '<br>' + esc(x.msisdn) : '')).join('<br>') || '-'}</td>
         <td class="num">${num(s.qty)}</td>
         <td class="num">${rp(s.total)}</td>
         <td>${esc(s.payment_method)}</td>
       </tr>`).join('')}
-      <tr class="print-total-row"><td colspan="4">TOTAL</td><td class="num">${num(d.summary.qty)}</td><td class="num">${rp(d.summary.total)}</td><td></td></tr>
+      <tr class="print-total-row"><td colspan="3">TOTAL</td><td class="num">${num(d.summary.qty)}</td><td class="num">${rp(d.summary.total)}</td><td></td></tr>
     </table>` : '<p>Tidak ada transaksi pada filter ini.</p>'}`;
   openPrintPreview('Laporan Penjualan SF', printDocHtml(d.printSettings, 'Laporan Penjualan SF', body));
 }
