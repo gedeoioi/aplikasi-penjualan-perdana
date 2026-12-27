@@ -19,7 +19,7 @@ function applyTheme(theme) {
   document.querySelectorAll('[data-theme-choice]').forEach((b) =>
     b.classList.toggle('active', b.dataset.themeChoice === t));
   const btn = document.getElementById('btn-theme');
-  if (btn) btn.textContent = t === 'light' ? '🌙 Gelap' : '☀️ Terang';
+  if (btn) btn.innerHTML = t === 'light' ? '🌙<span class="btn-label"> Gelap</span>' : '☀️<span class="btn-label"> Terang</span>';
 }
 function themeToggleHtml() {
   const t = currentTheme();
@@ -151,7 +151,7 @@ function moveRowsHtml(moves, showProduct) {
   </div></div>`).join('');
 }
 function moveFilterHtml(prefix, f) {
-  return `<div class="row">
+  return `<div class="row filter-row">
     <div><label>Dari tanggal</label><input type="date" id="${prefix}-from" value="${esc(f.from)}"></div>
     <div><label>Sampai tanggal</label><input type="date" id="${prefix}-to" value="${esc(f.to)}"></div>
     <div><label>Jenis mutasi</label><select id="${prefix}-type">
@@ -341,11 +341,11 @@ function renderTabbar() {
 function headerHtml(sub) {
   const u = state.user;
   return `<header class="top">
-    <div style="flex:1"><h1>Aplikasi Perdana & Voucher</h1>
+    <div class="header-text"><h1>Aplikasi Perdana & Voucher</h1>
     <div class="sub">${esc(sub || '')}${u ? ` · ${esc(u.name || u.username)} (${esc(ROLE_LABEL[u.role] || u.role)}${u.regency ? ' · ' + esc(u.regency) : ''})` : ''}</div></div>
     ${u ? `<button class="ghost small shrink" id="btn-install" title="Pasang aplikasi di HP" aria-label="Pasang aplikasi di HP">📱</button>
-    <button class="ghost small shrink" id="btn-theme">${currentTheme() === 'light' ? '🌙 Gelap' : '☀️ Terang'}</button>
-    <button class="ghost small shrink" id="btn-logout">Keluar</button>` : ''}
+    <button class="ghost small shrink" id="btn-theme" title="Ganti tema Terang/Gelap" aria-label="Ganti tema Terang/Gelap">${currentTheme() === 'light' ? '🌙<span class="btn-label"> Gelap</span>' : '☀️<span class="btn-label"> Terang</span>'}</button>
+    <button class="ghost small shrink" id="btn-logout" title="Keluar" aria-label="Keluar">🚪<span class="btn-label"> Keluar</span></button>` : ''}
   </header>`;
 }
 function bindHeader() {
@@ -384,11 +384,13 @@ async function go(tab) {
     else if (tab === 'stok') await viewStok();
     else if (tab === 'outlet') await viewOutlet();
     else if (tab === 'pengguna') await viewPengguna();
+    window.scrollTo(0, 0);
     animateMenu();
   } catch (e) {
     $app.innerHTML = headerHtml('') + `<div class="card"><p class="warn">${esc(e.message)}</p>
       <button class="primary" onclick="location.reload()">Muat ulang</button></div>`;
     bindHeader();
+    window.scrollTo(0, 0);
     animateMenu();
   }
 }
@@ -512,7 +514,7 @@ async function viewBeranda() {
   const chart = d.days.map((x) => `
     <div class="bar ${x.date === d.today ? 'today' : ''}" title="${x.date}: ${rp(x.omzet)} · ${num(x.qty)} pcs">
       <div class="fill" style="height:${Math.max(3, Math.round(x.omzet / max * 100))}%"></div>
-      <div class="cap">${x.date.slice(8)}/${x.date.slice(5, 7)}</div>
+      <div class="cap"><span>${x.date.slice(8)}</span><span>${x.date.slice(5, 7)}</span></div>
     </div>`).join('');
   $app.innerHTML = headerHtml('Beranda') + `
     <div class="grid cols3">
@@ -527,9 +529,9 @@ async function viewBeranda() {
         : '<p class="muted">Belum ada penjualan bulan ini.</p>'}
     </div>
     ${d.lowStock.length ? `<div class="card"><h3 style="margin-top:0">⚠️ Stok menipis</h3>
-      ${d.lowStock.map((p) => `<div class="list-item"><div class="grow">${esc(p.name)}</div><span class="badge amber">Stok ${num(p.stock)}</span></div>`).join('')}</div>` : ''}
+      ${d.lowStock.map((p) => `<div class="list-item tx-row"><div class="grow">${esc(p.name)}</div><span class="badge amber shrink">Stok ${num(p.stock)}</span></div>`).join('')}</div>` : ''}
     <div class="card"><h3 style="margin-top:0">Penjualan terakhir</h3>
-      ${d.recent.length ? d.recent.map((s) => `<div class="list-item"><div class="grow">
+      ${d.recent.length ? d.recent.map((s) => `<div class="list-item tx-row"><div class="grow">
         <b>${esc(s.product_name)}</b> × ${num(s.qty)} · ${rp(s.total)}<br>
         <span class="small muted">${esc(s.sale_date)} · ${esc(s.sf_name || '-')} · ${esc(s.outlet_name)} · ${esc(s.payment_method)}</span>
       </div></div>`).join('') : '<p class="muted">Belum ada penjualan.</p>'}
@@ -622,13 +624,13 @@ async function viewKasir() {
         : '<p class="muted">Tidak ada transaksi pada filter ini.</p>'}
     </div>
     <div class="card"><h3 style="margin-top:0">Daftar transaksi</h3>
-      ${d.sales.length ? d.sales.map((s) => `<div class="list-item"><div class="grow">
+      ${d.sales.length ? d.sales.map((s) => `<div class="list-item tx-row"><div class="grow">
         <b>${esc(s.outlet_name)}</b> · ${esc(s.product_name)} × ${num(s.qty)} · <span class="price">${rp(s.total)}</span>
         ${payBadge(s.payment_method)}<br>
         <span class="small muted">${esc(s.sale_date)} · SF ${esc(s.sf_name || '-')} · ${esc(s.regency)}</span><br>
         <span class="small muted">${s.serials.map((x) => esc(x.sn) + (x.msisdn ? ' (' + esc(x.msisdn) + ')' : '')).join(', ')}</span>
       </div>
-      <button class="ghost small shrink" data-print-visit="${esc(s.visit_group)}" title="Print bukti penjualan" aria-label="Print bukti penjualan">🖨️</button>
+      <div class="list-actions"><button class="ghost small" data-print-visit="${esc(s.visit_group)}" title="Print bukti penjualan" aria-label="Print bukti penjualan">🖨️ Print</button></div>
       </div>`).join('') : '<p class="muted">Tidak ada transaksi.</p>'}
     </div>`;
   bindHeader();
@@ -732,15 +734,15 @@ async function renderJualanMain() {
   const history = Object.entries(visits).map(([group, rows]) => {
     const first = rows[0];
     const editable = isAdminRole() || first.sale_date === salesData.today;
-    return `<div class="list-item"><div class="grow">
+    return `<div class="list-item tx-row"><div class="grow">
       <b>${esc(first.outlet_name)}</b> · ${rp(rows.reduce((a, r) => a + r.total, 0))}
       ${payBadge(first.payment_method)}<br>
       <span class="small muted">${esc(first.sale_date)} · ${rows.map((r) => `${esc(r.product_name)} × ${num(r.qty)}`).join(', ')}</span><br>
       <span class="small muted">${rows.flatMap((r) => r.serials.map((x) => esc(x.sn) + (x.msisdn ? ' (' + esc(x.msisdn) + ')' : ''))).join(', ')}</span>
     </div>
-    <button class="ghost small shrink" data-print-visit="${esc(group)}" title="Print bukti penjualan" aria-label="Print bukti penjualan">🖨️</button>
-    ${editable ? `<button class="ghost small shrink" data-edit-visit="${group}">✏️ Ubah</button>
-                  <button class="danger small shrink" data-del-visit="${group}">🗑️</button>` : '<span class="badge shrink">Terkunci</span>'}
+    <div class="list-actions"><button class="ghost small" data-print-visit="${esc(group)}" title="Print bukti penjualan" aria-label="Print bukti penjualan">🖨️ Print</button>
+    ${editable ? `<button class="ghost small" data-edit-visit="${group}">✏️ Ubah</button>
+                  <button class="danger small" data-del-visit="${group}">🗑️ Hapus</button>` : '<span class="badge shrink">Terkunci</span>'}</div>
     </div>`;
   }).join('');
   main.innerHTML = `
@@ -885,7 +887,7 @@ async function pickSerials(rowIdx) {
   const box = modal(`<h3 style="margin-top:0">Pilih SN · ${esc(p.name)}</h3>
     <p class="small muted">Kosongkan pilihan untuk memakai SN tertua otomatis sesuai jumlah.</p>
     <div style="max-height:50vh;overflow:auto">
-    ${data.serials.map((s) => `<label class="list-item" style="cursor:pointer">
+    ${data.serials.map((s) => `<label class="list-item sn-row" style="cursor:pointer">
       <input type="checkbox" value="${s.id}" ${chosen.has(s.id) ? 'checked' : ''} style="width:auto;margin:0">
       <span class="grow">${esc(s.sn)}${s.msisdn ? ' · ' + esc(s.msisdn) : ''}</span></label>`).join('') || '<p class="muted">Tidak ada SN tersedia.</p>'}
     </div>
@@ -927,7 +929,7 @@ function outletSectionHtml(outletsData) {
       <label style="margin-top:12px">File outlet (.xlsx/.csv)</label>
       <input type="file" id="t-outlet-file" accept=".xlsx,.xls,.csv">
       <div id="t-outlet-preview"></div>
-      <div class="row">
+      <div class="row filter-row">
         <div><label>Filter Nama SF</label><select id="t-outlet-sf">
           <option value="">Semua SF</option>
           ${outletsData.sfNames.map((n) => `<option ${n === timsf.outletSf ? 'selected' : ''}>${esc(n)}</option>`).join('')}
@@ -936,8 +938,8 @@ function outletSectionHtml(outletsData) {
       </div>
       <button class="ghost" id="t-outlet-add">+ Tambah outlet manual</button>
       <div style="margin-top:10px">
-      ${outletsData.outlets.map((o) => `<div class="list-item stack-mobile"><div class="grow">
-        <b>${esc(o.name)}</b><br><span class="small muted">ID ${esc(o.external_id || '-')} · ${esc(o.regency)} · SF ${esc(o.sf_name || '-')}</span>
+      ${outletsData.outlets.map((o) => `<div class="list-item stack-mobile outlet-row"><div class="grow">
+        <b>${esc(o.name)}</b><br><span class="small muted">ID ${esc(o.external_id || '-')} · ${esc(o.regency)}</span><br><span class="small muted outlet-sf">SF ${esc(o.sf_name || '-')}</span>
       </div>
       <div class="list-actions"><button class="ghost small" data-outlet-edit="${o.id}">Ubah</button>
       <button class="danger small" data-outlet-del="${o.id}">Hapus</button></div></div>`).join('') || '<p class="muted">Belum ada outlet.</p>'}
@@ -1236,6 +1238,7 @@ async function viewStok() {
     $app.querySelectorAll('[data-stok-section]').forEach((x) =>
       x.classList.toggle('active', x.dataset.stokSection === stokSection));
     $app.querySelectorAll('[data-stok-panel]').forEach((p) => { p.hidden = p.dataset.stokPanel !== stokSection; });
+    window.scrollTo(0, 0);
     animateMenu($app.querySelector(`[data-stok-panel="${stokSection}"]`));
   }));
   $app.querySelectorAll('[data-sn-tab]').forEach((b) => b.addEventListener('click', () => {
@@ -1244,6 +1247,7 @@ async function viewStok() {
     $app.querySelectorAll('[data-sn-tab]').forEach((x) =>
       x.classList.toggle('active', x.dataset.snTab === stokSnTab));
     $app.querySelectorAll('[data-sn-panel]').forEach((p) => { p.hidden = p.dataset.snPanel !== stokSnTab; });
+    window.scrollTo(0, 0);
     animateMenu($app.querySelector(`[data-sn-panel="${stokSnTab}"]`));
   }));
   document.getElementById('s-regency')?.addEventListener('change', (e) => { stokRegency = e.target.value; viewStok(); });
@@ -1278,7 +1282,7 @@ async function viewStok() {
         <span class="small muted">Tersedia ${num(r.available)} · Terjual ${num(r.sold)} · Keluar ${num(r.out)}</span>
       </div></div>`).join('') || '<p class="muted">Belum ada SN untuk produk ini.</p>'}
       <h3>Data SN (${num(d.serialTotal)})</h3>
-      <div class="row">
+      <div class="row filter-row">
         <div><label>Status</label><select id="d-status">
           <option value="">Semua status</option>
           <option value="available" ${f.status === 'available' ? 'selected' : ''}>Tersedia</option>
@@ -1289,8 +1293,8 @@ async function viewStok() {
         <button class="ghost shrink" id="d-sn-apply" style="align-self:flex-end;margin-bottom:12px">Cari</button>
       </div>
       <div style="max-height:320px;overflow:auto">
-      ${d.serials.map((r) => `<div class="list-item"><div class="grow">
-        <b>${esc(r.sn)}</b>${r.msisdn ? ' · ' + esc(r.msisdn) : ''} ${statusBadge(r.status)}<br>
+      ${d.serials.map((r) => `<div class="list-item sn-row"><div class="grow">
+        <b class="sn-number">${esc(r.sn)}</b>${r.msisdn ? ' · <span class="sn-number">' + esc(r.msisdn) + '</span>' : ''} ${statusBadge(r.status)}<br>
         <span class="small muted">${esc(r.sf_name || 'stok kasir')}${r.sf_regency ? ' · ' + esc(r.sf_regency) : ''} ·
         Masuk ${fmtWita(r.created_at)}${r.status === 'sold' ? ' · Terjual ' + fmtWita(r.sold_at) + (r.outlet_name ? ' di ' + esc(r.outlet_name) : '') : ''}</span>
       </div></div>`).join('') || '<p class="muted">Tidak ada SN pada filter ini.</p>'}
@@ -1331,7 +1335,7 @@ async function viewStok() {
     const productLabel = snFilter.productId
       ? (d.productOptions.find((o) => o.id == snFilter.productId)?.name || 'produk terpilih') : 'semua produk';
     document.getElementById('s-sn-controls').innerHTML = `
-      <div class="row">
+      <div class="row filter-row">
         <div><label>Per SF</label><select id="s-sn-sf">
           <option value="">Semua SF</option>
           ${d.sfOptions.map((o) => `<option value="${esc(o.id)}" ${o.id === snFilter.sf ? 'selected' : ''}>${esc(o.name)}${o.regency ? ' · ' + esc(o.regency) : ''} · ${num(o.count)} SN</option>`).join('')}
@@ -1347,7 +1351,7 @@ async function viewStok() {
           <option value="out" ${snFilter.status === 'out' ? 'selected' : ''}>Keluar · ${num(d.statusCounts.out)} SN</option>
         </select></div>
       </div>
-      <div class="row">
+      <div class="row filter-row">
         <div><label>Cari SN / MSISDN</label><input id="s-sn-q" value="${esc(snFilter.q)}" placeholder="Enter untuk cari"></div>
         <button class="ghost shrink" id="s-sn-search" style="align-self:flex-end;margin-bottom:12px">Cari</button>
         <button class="ghost shrink" id="s-sn-reset" style="align-self:flex-end;margin-bottom:12px">Reset pilihan</button>
@@ -1356,9 +1360,9 @@ async function viewStok() {
     const shown = snShowAll ? d.serials : d.serials.slice(0, 50);
     document.getElementById('s-sn-list').innerHTML = `
       <label class="small"><input type="checkbox" id="s-sn-all" style="width:auto"> Pilih semua yang tampil (tersedia)</label>
-      ${shown.map((s) => `<div class="list-item">
+      ${shown.map((s) => `<div class="list-item sn-row">
       <input type="checkbox" class="sn-check" value="${s.id}" ${s.status === 'available' ? '' : 'disabled'} ${snChecked.has(s.id) ? 'checked' : ''} style="width:auto;margin:0">
-      <div class="grow"><b>${esc(s.sn)}</b>${s.msisdn ? ' · ' + esc(s.msisdn) : ''}<br>
+      <div class="grow"><b class="sn-number">${esc(s.sn)}</b>${s.msisdn ? ' · <span class="sn-number">' + esc(s.msisdn) + '</span>' : ''}<br>
       <span class="small muted">${esc(s.product_name)} · ${esc(s.sf_name || 'stok kasir')}${s.sf_regency ? ' · ' + esc(s.sf_regency) : ''} · Masuk ${fmtWita(s.created_at)}${s.status === 'sold' && s.sold_at ? ' · Terjual ' + fmtWita(s.sold_at) + (s.outlet_name ? ' di ' + esc(s.outlet_name) : '') : ''}</span>
       <span class="badge ${s.status === 'available' ? 'green' : s.status === 'sold' ? 'red' : 'amber'}">${s.status === 'available' ? 'tersedia' : s.status === 'sold' ? 'terjual' : 'keluar'}</span></div>
       ${s.status === 'available' ? `<button class="danger small shrink" data-sn-del="${s.id}">Hapus</button>` : ''}
@@ -1640,8 +1644,8 @@ async function viewPengguna() {
       SF hanya menu Jualan SF (dikaitkan ke anggota SF).</p>
       <button class="ghost" id="u-add">+ Tambah user</button>
       <div style="margin-top:10px">
-      ${data.users.map((u) => `<div class="list-item stack-mobile"><div class="grow">
-        <b>${esc(u.name || u.username)}</b> <span class="badge ${(u.role === 'admin' || u.role === 'superadmin') ? 'red' : u.role === 'gudang' ? 'amber' : u.role === 'kasir' ? 'blue' : 'green'}">${esc(ROLE_LABEL[u.role] || u.role)}</span>
+      ${data.users.map((u) => `<div class="list-item stack-mobile user-row"><div class="grow">
+        <b>${esc(u.name || u.username)}</b><br><span class="badge ${(u.role === 'admin' || u.role === 'superadmin') ? 'red' : u.role === 'gudang' ? 'amber' : u.role === 'kasir' ? 'blue' : 'green'}">${esc(ROLE_LABEL[u.role] || u.role)}</span>
         ${u.active ? '' : '<span class="badge amber">Nonaktif</span>'}<br>
         <span class="small muted">@${esc(u.username)}${u.sfName ? ' · SF ' + esc(u.sfName) : ''}${u.regency ? ' · Kabupaten ' + esc(u.regency) : ''}${(u.role === 'kasir' || u.role === 'gudang') && !u.regency ? ' · <span class="warn">kabupaten belum diatur</span>' : ''}</span>
       </div>

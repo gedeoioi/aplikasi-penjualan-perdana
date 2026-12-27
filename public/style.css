@@ -268,3 +268,68 @@ button,input,select,textarea{font-family:inherit}
 .install-sheet-card{background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:16px;width:min(440px,100%);max-height:85vh;overflow:auto}
 .install-sheet-card .btn-install-app{width:100%;margin-top:14px;height:48px}
 @media print{.install-card,.install-sheet{display:none!important}}
+
+/* Layout mobile menyeluruh: tidak ada overflow horizontal, header ikon
+   saja, kartu statistik muat, label grafik bertumpuk, baris transaksi/
+   riwayat dan Daftar SN tidak terjepit tombol/badge, filter bertumpuk
+   lebar penuh. Layar lebar tetap seperti sebelumnya. */
+html,body{max-width:100%;overflow-x:hidden}
+#app{width:100%}
+.card,.grid,.row,.list-item,.stok-main,.modal{min-width:0}
+.row>*{min-width:0}
+input,select,textarea,button{max-width:100%}
+img{max-width:100%}
+.header-text{flex:1;min-width:0}
+.header-text h1{overflow-wrap:break-word}
+.chart .bar{min-width:0}
+.chart .cap{display:flex;align-items:center;justify-content:center}
+.chart .cap span+span::before{content:"/"}
+.list-item .grow .sn-number{overflow-wrap:normal;word-break:normal;white-space:nowrap}
+.outlet-sf{overflow-wrap:break-word}
+@media(max-width:640px){
+  #app{padding:12px}
+  .card{padding:14px}
+  /* Header: judul mengecil, tombol tema/keluar/pasang ikon saja */
+  header.top{gap:8px}
+  header.top h1{font-size:17px;line-height:1.25}
+  header.top .sub{font-size:12px;overflow-wrap:break-word}
+  header.top>button{flex:0 0 auto;width:42px;height:42px;padding:0;font-size:17px}
+  header.top .btn-label{display:none}
+  /* Kartu statistik muat: 3 kartu jadi 2 + 1 lebar, nilai mengecil */
+  .grid{gap:10px}
+  .grid.cols3{grid-template-columns:1fr 1fr}
+  .grid.cols3>*:last-child{grid-column:1/-1}
+  .grid.cols2,.grid.cols4{grid-template-columns:1fr 1fr}
+  .stat .label{font-size:12px}
+  .stat .value{font-size:20px;overflow-wrap:break-word}
+  /* Grafik 14 hari: label tanggal bertumpuk hari di atas bulan */
+  .chart{gap:2px;height:120px}
+  .chart .cap{flex-direction:column;font-size:9px;line-height:1.25;white-space:normal}
+  .chart .cap span+span::before{content:""}
+  /* Baris transaksi/riwayat: isi full-width, tombol turun di bawah */
+  .list-item.tx-row{flex-direction:column;align-items:stretch}
+  .list-item.tx-row .grow{width:100%}
+  .list-item.tx-row .badge{white-space:normal}
+  .list-item.tx-row>.badge{align-self:flex-start}
+  .list-item.tx-row .list-actions{display:flex;width:100%}
+  .list-item.tx-row .list-actions button{flex:1;width:auto}
+  /* Daftar SN: nomor utuh tidak patah, Hapus turun rata kanan */
+  .list-item.sn-row{flex-wrap:wrap;align-items:flex-start}
+  .list-item.sn-row .grow{flex:1 1 0;min-width:0}
+  .list-item.sn-row .badge{white-space:nowrap}
+  #s-sn-list .list-item.sn-row>button{margin-left:auto}
+  /* Filter outlet/mutasi/SN bertumpuk lebar penuh */
+  .row.filter-row{flex-direction:column;align-items:stretch;gap:0}
+  .row.filter-row>*{flex:0 0 auto;width:100%}
+  .row.filter-row>button{width:100%;margin-bottom:12px}
+  /* Navigasi bawah + menu Stok tidak terpotong */
+  #tabbar button{min-width:0;padding:9px 1px 11px;font-size:10px;overflow-wrap:break-word}
+  #tabbar button .ico{font-size:18px}
+  .stok-sidebar button{min-width:0}
+  .subtabs button{flex:1 1 45%;min-width:0}
+  .seg button{min-width:0;padding:10px 4px;font-size:14px}
+  .tablewrap{max-width:100%}
+  .install-card{flex-wrap:wrap}
+  .install-card .btn-install-app{width:100%}
+  .modal{padding:16px}
+}
