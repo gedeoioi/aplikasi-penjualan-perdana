@@ -3,7 +3,9 @@
 const $app = document.getElementById('app');
 const $tabbar = document.getElementById('tabbar');
 const $toast = document.getElementById('toast');
-let state = { user: null, needsSetup: false, tab: 'login', turnstile: { enabled: false, siteKey: '' } };
+let state = { user: null, needsSetup: false, tab: 'login', turnstile: { enabled: false, siteKey: '' },
+  pwaName: { name: 'Aplikasi Penjualan Perdana & Voucher Telkomsel', shortName: 'Perdana Telkomsel' } };
+const isAdminRole = () => !!state.user && (state.user.role === 'admin' || state.user.role === 'superadmin');
 let token = localStorage.getItem('token') || '';
 
 // ---------- Tema Terang/Gelap (tersimpan di perangkat) ----------
@@ -55,7 +57,7 @@ function installCardHtml() {
   return `<div class="install-card">
     <img src="/icon-192.png" alt="" width="44" height="44">
     <div class="grow"><b>Pasang aplikasi di HP</b>
-    <div class="small muted">Ikon Perdana Telkomsel di layar utama, dibuka layar penuh seperti aplikasi.</div>
+    <div class="small muted">Ikon ${esc(state.pwaName.shortName)} di layar utama, dibuka layar penuh seperti aplikasi.</div>
     ${installStepsHtml()}</div>
     <button type="button" class="primary small btn-install-app" ${deferredInstallPrompt ? '' : 'hidden'}>Pasang aplikasi</button>
   </div>`;
@@ -78,7 +80,7 @@ function showInstallSheet() {
   wrap.innerHTML = `<div class="install-sheet-card">
     <div class="row"><img src="/icon-192.png" alt="" width="44" height="44">
     <div class="grow"><b>Pasang aplikasi di HP</b>
-    <div class="small muted">Ikon Perdana Telkomsel di layar utama, dibuka layar penuh seperti aplikasi.</div></div>
+    <div class="small muted">Ikon ${esc(state.pwaName.shortName)} di layar utama, dibuka layar penuh seperti aplikasi.</div></div>
     <button type="button" class="ghost small shrink" id="install-close">Tutup</button></div>
     ${installStepsHtml()}
     <button type="button" class="primary btn-install-app" ${deferredInstallPrompt ? '' : 'hidden'}>Pasang aplikasi</button>
@@ -313,15 +315,21 @@ function bindPrintButtons(root) {
 }
 
 const TABS = {
-  admin: [
+  superadmin: [
     ['beranda', '🏠', 'Beranda'], ['kasir', '🧾', 'Kasir'], ['timsf', '👥', 'Tim SF'],
     ['jualan', '🛒', 'Jualan SF'], ['stok', '📦', 'Stok'], ['pengguna', '🔐', 'Pengguna'],
+  ],
+  // Admin biasa: operasional semua kabupaten, tanpa menu Pengguna
+  // (kelola user, captcha, kop print, nama PWA, backup khusus Super Admin).
+  admin: [
+    ['beranda', '🏠', 'Beranda'], ['kasir', '🧾', 'Kasir'], ['timsf', '👥', 'Tim SF'],
+    ['jualan', '🛒', 'Jualan SF'], ['stok', '📦', 'Stok'],
   ],
   gudang: [['stok', '📦', 'Stok'], ['outlet', '🏪', 'Outlet'], ['laporan', '📊', 'Laporan']],
   kasir: [['kasir', '🧾', 'Kasir']],
   sf: [['jualan', '🛒', 'Jualan SF']],
 };
-const ROLE_LABEL = { admin: 'Admin', gudang: 'Admin Gudang', kasir: 'Kasir', sf: 'SF' };
+const ROLE_LABEL = { superadmin: 'Super Admin', admin: 'Admin', gudang: 'Admin Gudang', kasir: 'Kasir', sf: 'SF' };
 function renderTabbar() {
   if (!state.user) { $tabbar.hidden = true; return; }
   const tabs = TABS[state.user.role] || [];
@@ -389,6 +397,8 @@ async function boot() {
   state.needsSetup = data.needsSetup;
   state.user = data.user;
   state.turnstile = data.turnstile || { enabled: false, siteKey: '' };
+  if (data.pwaName) state.pwaName = data.pwaName;
+  document.title = state.pwaName.name;
   if (data.needsSetup) return go('setup');
   if (state.user) {
     const first = (TABS[state.user.role] || [['login']])[0][0];
@@ -413,12 +423,12 @@ function authCardHtml(title, sub, bodyHtml) {
 }
 function viewSetup() {
   $tabbar.hidden = true;
-  $app.innerHTML = authCardHtml('BUAT ADMIN', 'Aplikasi Perdana & Voucher', `
+  $app.innerHTML = authCardHtml('BUAT SUPER ADMIN', 'Aplikasi Perdana & Voucher', `
       <label>Nama</label><input id="f-name" autocomplete="name" placeholder="Nama admin">
       <label>Username</label><input id="f-username" autocomplete="username" placeholder="admin">
       <label>Password (minimal 8 karakter)</label><input id="f-password" type="password" autocomplete="new-password">
       <button class="primary auth-btn" id="btn-setup">BUAT AKUN ADMIN</button>
-      <p class="auth-foot">Buat akun admin pertama untuk mulai memakai aplikasi.</p>`);
+      <p class="auth-foot">Buat akun Super Admin pertama untuk mulai memakai aplikasi. Super Admin membuka semua menu termasuk Pengguna.</p>`);
   bindThemeToggle();
   bindInstallButtons();
   document.getElementById('btn-setup').addEventListener('click', async () => {
@@ -466,7 +476,7 @@ function viewLogin() {
       <label>Password</label><input id="f-password" type="password" autocomplete="current-password" placeholder="Masukkan password">
       ${state.turnstile.enabled
         ? '<div id="turnstile-box" style="margin:4px 0 16px"></div>'
-        : '<p class="small muted">Captcha Cloudflare belum aktif. Admin dapat mengaktifkannya di menu Pengguna → Captcha Cloudflare setelah membuat widget Turnstile di dashboard Cloudflare.</p>'}
+        : '<p class="small muted">Captcha Cloudflare belum aktif. Super Admin dapat mengaktifkannya di menu Pengguna → Captcha Cloudflare setelah membuat widget Turnstile di dashboard Cloudflare.</p>'}
       <button class="primary auth-btn" id="btn-do-login">MASUK</button>
       <p class="auth-foot">Masuk sebagai tim untuk membuka menu.</p>`);
   bindThemeToggle();
@@ -563,7 +573,7 @@ async function viewKasir() {
     ? KASIR_METHODS : f.methods;
   const methodValue = (row, m) => m === 'Tunai' ? row.tunai : m === 'Transfer' ? row.transfer : row.finpay;
   const d = await api('/api/kasir/history?' + params.toString());
-  const isAdmin = state.user.role === 'admin';
+  const isAdmin = isAdminRole();
   const isGudang = state.user.role === 'gudang';
   $app.innerHTML = headerHtml(isGudang ? 'Laporan' : 'Kasir') + `
     <h2>${isGudang ? 'Laporan penjualan SF' : 'Riwayat transaksi SF'}${d.regency ? ' · ' + esc(d.regency) : ''}</h2>
@@ -664,7 +674,7 @@ async function viewJualan() {
   else if (!jualan.sfId && ctx.sfMembers.length) jualan.sfId = ctx.sfMembers[0].id;
   $app.innerHTML = headerHtml('Jualan SF') + '<div id="jualan-body"><p class="loading">Memuat…</p></div>';
   bindHeader();
-  if (state.user.role === 'admin') {
+  if (isAdminRole()) {
     const body = document.getElementById('jualan-body');
     body.innerHTML = `<div class="card"><label>Catat penjualan untuk SF</label>
       <select id="j-sf">${ctx.sfMembers.map((m) => `<option value="${m.id}" ${m.id === jualan.sfId ? 'selected' : ''}>${esc(m.name)}${m.regency ? ' · ' + esc(m.regency) : ''}</option>`).join('')}</select></div>
@@ -721,7 +731,7 @@ async function renderJualanMain() {
   for (const s of salesData.sales) (visits[s.visit_group] = visits[s.visit_group] || []).push(s);
   const history = Object.entries(visits).map(([group, rows]) => {
     const first = rows[0];
-    const editable = state.user.role === 'admin' || first.sale_date === salesData.today;
+    const editable = isAdminRole() || first.sale_date === salesData.today;
     return `<div class="list-item"><div class="grow">
       <b>${esc(first.outlet_name)}</b> · ${rp(rows.reduce((a, r) => a + r.total, 0))}
       ${payBadge(first.payment_method)}<br>
@@ -1001,7 +1011,7 @@ async function viewTimSf() {
   const [recap, outletsData, usersData] = await Promise.all([
     api('/api/recap?month=' + timsf.month),
     api(`/api/outlets?regency=${encodeURIComponent(outletRegency)}&sf=${encodeURIComponent(timsf.outletSf)}&q=${encodeURIComponent(timsf.outletQ)}`),
-    api('/api/users'),
+    api('/api/sf-members'),
   ]);
   const table = (title, rows) => `<div class="card"><h3 style="margin-top:0">${title}</h3>
     ${rows.length ? `<div class="tablewrap"><table><tr><th>Nama</th><th class="num">Qty</th><th class="num">Omzet</th></tr>
@@ -1080,7 +1090,7 @@ async function viewStok() {
     '&moveFrom=' + encodeURIComponent(moveFilter.from) +
     '&moveTo=' + encodeURIComponent(moveFilter.to) +
     '&moveType=' + encodeURIComponent(moveFilter.type));
-  const isAdmin = state.user.role === 'admin';
+  const isAdmin = isAdminRole();
   const usersData = { sfMembers: data.sfMembers || [] };
   const sfName = (id) => id ? (usersData.sfMembers.find((m) => m.id === id)?.name || 'SF #' + id) : 'stok kasir';
   const availByProduct = {};
@@ -1611,7 +1621,7 @@ async function viewStok() {
   });
 }
 
-// ---------- Pengguna (admin) ----------
+// ---------- Pengguna (Super Admin) ----------
 async function viewPengguna() {
   const data = await api('/api/users');
   const ts = await api('/api/turnstile').catch(() => null);
@@ -1624,20 +1634,29 @@ async function viewPengguna() {
   $app.innerHTML = headerHtml('Pengguna') + `
     <h2>Akun tim</h2>
     <div class="card">
-      <p class="small muted">Admin membuka semua menu · Admin Gudang hanya menu Stok, Outlet & Laporan kabupaten tugasnya
+      <p class="small muted">Super Admin membuka semua menu termasuk Pengguna ini · Admin operasional semua kabupaten tanpa menu Pengguna · Admin Gudang hanya menu Stok, Outlet & Laporan kabupaten tugasnya
       (wajib kabupaten, satu gudang aktif per kabupaten) ·
       kasir hanya menu Kasir (wajib kabupaten tugas, satu kasir aktif per kabupaten) ·
       SF hanya menu Jualan SF (dikaitkan ke anggota SF).</p>
       <button class="ghost" id="u-add">+ Tambah user</button>
       <div style="margin-top:10px">
       ${data.users.map((u) => `<div class="list-item"><div class="grow">
-        <b>${esc(u.name || u.username)}</b> <span class="badge ${u.role === 'admin' ? 'red' : u.role === 'gudang' ? 'amber' : u.role === 'kasir' ? 'blue' : 'green'}">${esc(ROLE_LABEL[u.role] || u.role)}</span>
+        <b>${esc(u.name || u.username)}</b> <span class="badge ${(u.role === 'admin' || u.role === 'superadmin') ? 'red' : u.role === 'gudang' ? 'amber' : u.role === 'kasir' ? 'blue' : 'green'}">${esc(ROLE_LABEL[u.role] || u.role)}</span>
         ${u.active ? '' : '<span class="badge amber">Nonaktif</span>'}<br>
         <span class="small muted">@${esc(u.username)}${u.sfName ? ' · SF ' + esc(u.sfName) : ''}${u.regency ? ' · Kabupaten ' + esc(u.regency) : ''}${(u.role === 'kasir' || u.role === 'gudang') && !u.regency ? ' · <span class="warn">kabupaten belum diatur</span>' : ''}</span>
       </div>
       <button class="ghost small shrink" data-user-edit="${u.id}">Ubah</button>
       <button class="danger small shrink" data-user-del="${u.id}">Hapus</button></div>`).join('')}
       </div>
+    </div>
+    <h2>Nama Aplikasi PWA</h2>
+    <div class="card">
+      <p class="small muted">Judul aplikasi saat dipasang di HP (PWA). Nama panjang tampil di
+      manifest dan judul tab browser; nama pendek tampil di bawah ikon layar utama dan kartu
+      petunjuk pasang. HP yang sudah memasang perlu <b>pasang ulang</b> agar nama ikonnya berubah.</p>
+      <label>Nama panjang</label><input id="pwa-name" value="${esc(state.pwaName.name)}" maxlength="80">
+      <label>Nama pendek ikon</label><input id="pwa-short" value="${esc(state.pwaName.shortName)}" maxlength="30">
+      <button class="primary" id="pwa-save" style="margin-top:12px">Simpan nama aplikasi</button>
     </div>
     <h2>Kop &amp; Format Cetakan</h2>
     <div class="card">
@@ -1719,6 +1738,18 @@ async function viewPengguna() {
       viewPengguna();
     } catch (e) { toast(e.message, true); }
   });
+  document.getElementById('pwa-save')?.addEventListener('click', async () => {
+    try {
+      const r = await api('/api/pwa-name', { method: 'POST', body: {
+        name: document.getElementById('pwa-name').value,
+        shortName: document.getElementById('pwa-short').value,
+      } });
+      state.pwaName = r.pwaName;
+      document.title = state.pwaName.name;
+      toast(r.message || 'Nama aplikasi PWA tersimpan.');
+      viewPengguna();
+    } catch (e) { toast(e.message, true); }
+  });
   document.getElementById('bk-create')?.addEventListener('click', async () => {
     try {
       const r = await api('/api/backups', { method: 'POST', body: {} });
@@ -1765,7 +1796,8 @@ async function viewPengguna() {
       <label>Password ${u.id ? '(kosongkan bila tidak diganti)' : '(minimal 8 karakter)'}</label>
       <input id="u-password" type="password" autocomplete="new-password">
       <label>Role</label><select id="u-role">
-        <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin — semua menu</option>
+        <option value="superadmin" ${u.role === 'superadmin' ? 'selected' : ''}>Super Admin — semua menu termasuk Pengguna</option>
+        <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin — operasional, tanpa menu Pengguna</option>
         <option value="gudang" ${u.role === 'gudang' ? 'selected' : ''}>Admin Gudang — Stok, Outlet & Laporan kabupatennya</option>
         <option value="kasir" ${u.role === 'kasir' ? 'selected' : ''}>Kasir — hanya menu Kasir</option>
         <option value="sf" ${u.role === 'sf' ? 'selected' : ''}>SF — hanya menu Jualan SF</option>

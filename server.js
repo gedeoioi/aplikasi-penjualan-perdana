@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS sf_members (
   active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '',
-  pass_hash TEXT NOT NULL, salt TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('admin','gudang','kasir','sf')),
+  pass_hash TEXT NOT NULL, salt TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('superadmin','admin','gudang','kasir','sf')),
   sf_member_id INTEGER REFERENCES sf_members(id), regency TEXT NOT NULL DEFAULT '',
   active INTEGER NOT NULL DEFAULT 1, failed_attempts INTEGER NOT NULL DEFAULT 0,
   locked_until INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')));
@@ -103,17 +103,19 @@ CREATE TABLE IF NOT EXISTS stock_moves (
 `);
 
 
-// Migrasi: database lama belum mengenal role 'gudang' (Admin Gudang).
-// SQLite tidak bisa mengubah CHECK, jadi tabel users dibangun ulang sekali.
+// Migrasi: database lama belum mengenal role 'superadmin' (dan yang lebih
+// lama lagi belum mengenal 'gudang'). SQLite tidak bisa mengubah CHECK,
+// jadi tabel users dibangun ulang sekali, lalu akun admin utama lama
+// (admin tertua) otomatis menjadi Super Admin.
 {
   const schema = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").get();
-  if (schema && !schema.sql.includes("'gudang'")) {
+  if (schema && !schema.sql.includes("'superadmin'")) {
     db.exec(`
       PRAGMA foreign_keys = OFF;
       BEGIN;
       CREATE TABLE users_baru (
         id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '',
-        pass_hash TEXT NOT NULL, salt TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('admin','gudang','kasir','sf')),
+        pass_hash TEXT NOT NULL, salt TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('superadmin','admin','gudang','kasir','sf')),
         sf_member_id INTEGER REFERENCES sf_members(id), regency TEXT NOT NULL DEFAULT '',
         active INTEGER NOT NULL DEFAULT 1, failed_attempts INTEGER NOT NULL DEFAULT 0,
         locked_until INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')));
@@ -123,6 +125,12 @@ CREATE TABLE IF NOT EXISTS stock_moves (
       COMMIT;
       PRAGMA foreign_keys = ON;
     `);
+  }
+  // Pastikan selalu ada Super Admin: bila belum ada, admin tertua dinaikkan.
+  const hasSuper = db.prepare("SELECT COUNT(*) c FROM users WHERE role = 'superadmin'").get().c;
+  if (!hasSuper) {
+    db.prepare(`UPDATE users SET role = 'superadmin'
+      WHERE id = (SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1)`).run();
   }
 }
 
@@ -149,6 +157,24 @@ CREATE TABLE IF NOT EXISTS stock_moves (
 // ---------- Helper ----------
 const app = express();
 app.use(express.json({ limit: '30mb' }));
+// Manifest PWA dilayani dinamis agar nama aplikasi mengikuti pengaturan
+// Super Admin (Pengguna → Nama Aplikasi PWA).
+app.get('/manifest.webmanifest', (req, res) => {
+  const pwa = pwaNameSettings();
+  res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.json({
+    background_color: '#0b0b10',
+    description: 'Aplikasi penjualan perdana & voucher Telkomsel untuk tim SF, kasir, dan Admin Gudang.',
+    display: 'standalone',
+    icons: [
+      { purpose: 'any maskable', sizes: '192x192', src: '/icon-192.png', type: 'image/png' },
+      { purpose: 'any maskable', sizes: '512x512', src: '/icon-512.png', type: 'image/png' },
+    ],
+    lang: 'id', name: pwa.name, orientation: 'portrait', scope: '/',
+    short_name: pwa.shortName, start_url: '/', theme_color: '#e4002b',
+  });
+});
 app.use(express.static(path.join(ROOT, 'public'), {
   setHeaders(res, filePath) {
     if (filePath.endsWith('manifest.webmanifest')) {
@@ -267,11 +293,14 @@ function requireRole(...roles) {
   return (req, res, next) => {
     const user = currentUser(req);
     if (!user) return err(res, 401, 'Silakan masuk lagi.');
-    if (roles.length && !roles.includes(user.role)) return err(res, 403, 'Akun Anda tidak punya akses ke menu ini.');
+    // Super Admin di atas Admin: lolos semua syarat 'admin' operasional.
+    const allowed = roles.includes(user.role) || (user.role === 'superadmin' && roles.includes('admin'));
+    if (roles.length && !allowed) return err(res, 403, 'Akun Anda tidak punya akses ke menu ini.');
     req.user = user;
     next();
   };
 }
+const isAdminRole = (u) => !!u && (u.role === 'admin' || u.role === 'superadmin');
 function publicUser(u) {
   return { id: u.id, username: u.username, name: u.name, role: u.role, sfMemberId: u.sf_member_id, regency: u.regency, active: !!u.active };
 }
@@ -498,6 +527,24 @@ function printSettings() {
   return out;
 }
 
+// ---------- Nama aplikasi PWA ----------
+// Judul PWA bisa diganti Super Admin di Pengguna → Nama Aplikasi PWA:
+// nama panjang (manifest name + judul tab) dan nama pendek ikon
+// (short_name + kartu pasang). HP yang sudah memasang perlu pasang ulang
+// agar nama ikonnya berubah.
+const DEFAULT_PWA_NAME = {
+  name: 'Aplikasi Penjualan Perdana & Voucher Telkomsel',
+  shortName: 'Perdana Telkomsel',
+};
+function pwaNameSettings() {
+  let saved = {};
+  try { saved = JSON.parse(getSetting('pwa_name') || '{}') || {}; } catch (_) { saved = {}; }
+  return {
+    name: clean(saved.name) || DEFAULT_PWA_NAME.name,
+    shortName: clean(saved.shortName) || DEFAULT_PWA_NAME.shortName,
+  };
+}
+
 // ---------- Auth (tanpa login hanya form login) ----------
 app.get('/api/bootstrap', (req, res) => {
   const userCount = db.prepare('SELECT COUNT(*) c FROM users').get().c;
@@ -511,6 +558,7 @@ app.get('/api/bootstrap', (req, res) => {
     // Site Key memang publik (tampil di form login); Secret Key tidak
     // pernah dikirim ke browser.
     turnstile: { enabled: ts.enabled, siteKey: ts.enabled ? ts.siteKey : '' },
+    pwaName: pwaNameSettings(),
   });
 });
 app.post('/api/setup-admin', (req, res) => {
@@ -519,7 +567,7 @@ app.post('/api/setup-admin', (req, res) => {
   if (!username || password.length < 8) return err(res, 400, 'Username wajib diisi dan password minimal 8 karakter.');
   const salt = crypto.randomBytes(16).toString('hex');
   const info = db.prepare('INSERT INTO users(username,name,pass_hash,salt,role) VALUES(?,?,?,?,?)')
-    .run(username, name, hashPassword(password, salt), salt, 'admin');
+    .run(username, name, hashPassword(password, salt), salt, 'superadmin');
   const token = startSession(res, Number(info.lastInsertRowid));
   res.json({ ok: true, token, user: publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(Number(info.lastInsertRowid))) });
 });
@@ -572,14 +620,14 @@ app.post('/api/change-password', requireRole(), (req, res) => {
 });
 // Pengaturan captcha Turnstile (admin). Secret Key tidak pernah dikirim
 // kembali ke browser; hanya status tersimpan/tidak.
-app.get('/api/turnstile', requireRole('admin'), (req, res) => {
+app.get('/api/turnstile', requireRole('superadmin'), (req, res) => {
   const ts = turnstileConfig();
   res.json({
     ok: true, enabled: ts.enabled, siteKey: ts.siteKey,
     hasSecret: !!ts.secretKey, source: ts.source, disabledByEnv: ts.disabledByEnv,
   });
 });
-app.post('/api/turnstile', requireRole('admin'), async (req, res) => {
+app.post('/api/turnstile', requireRole('superadmin'), async (req, res) => {
   if (turnstileDisabledByEnv()) {
     return err(res, 400, 'Captcha sedang dinonaktifkan lewat TURNSTILE_DISABLED=1 di .env. Hapus baris itu dan restart aplikasi untuk mengatur key di sini.');
   }
@@ -615,19 +663,19 @@ app.post('/api/turnstile', requireRole('admin'), async (req, res) => {
 // Backup database harian (admin): lihat daftar, buat/perbarui backup hari
 // ini, dan unduh file backup. File backup berisi seluruh data aplikasi,
 // jadi hanya admin utama yang boleh mengaksesnya.
-app.get('/api/backups', requireRole('admin'), (req, res) => {
+app.get('/api/backups', requireRole('superadmin'), (req, res) => {
   res.json({
     ok: true, enabled: backupEnabled(), retentionDays: backupRetentionDays(),
     today: todayWita(), backups: listBackups(),
   });
 });
-app.post('/api/backups', requireRole('admin'), (req, res) => {
+app.post('/api/backups', requireRole('superadmin'), (req, res) => {
   try {
     const r = createBackup({ force: true });
     res.json({ ok: true, ...r, enabled: backupEnabled(), retentionDays: backupRetentionDays() });
   } catch (e) { return err(res, 500, 'Backup gagal dibuat: ' + e.message); }
 });
-app.get('/api/backups/:name/download', requireRole('admin'), (req, res) => {
+app.get('/api/backups/:name/download', requireRole('superadmin'), (req, res) => {
   const name = clean(req.params.name);
   if (!BACKUP_NAME_RE.test(name)) return err(res, 404, 'File backup tidak ditemukan.');
   const file = path.join(BACKUP_DIR, name);
@@ -641,7 +689,7 @@ app.get('/api/backups/:name/download', requireRole('admin'), (req, res) => {
 app.get('/api/print-settings', requireRole(), (req, res) => {
   res.json({ ok: true, printSettings: printSettings() });
 });
-app.post('/api/print-settings', requireRole('admin'), (req, res) => {
+app.post('/api/print-settings', requireRole('superadmin'), (req, res) => {
   const b = req.body || {};
   const next = {
     companyName: clean(b.companyName).slice(0, 120),
@@ -653,6 +701,18 @@ app.post('/api/print-settings', requireRole('admin'), (req, res) => {
   if (!next.companyName) return err(res, 400, 'Nama perusahaan pada kop wajib diisi.');
   setSetting('print_settings', JSON.stringify(next));
   res.json({ ok: true, printSettings: printSettings(), message: 'Kop & format cetakan tersimpan. Berlaku pada cetakan berikutnya.' });
+});
+// Nama aplikasi PWA: dibaca semua orang lewat bootstrap/manifest,
+// hanya Super Admin yang boleh mengubah.
+app.get('/api/pwa-name', requireRole(), (req, res) => {
+  res.json({ ok: true, pwaName: pwaNameSettings() });
+});
+app.post('/api/pwa-name', requireRole('superadmin'), (req, res) => {
+  const name = clean(req.body.name).slice(0, 80);
+  const shortName = clean(req.body.shortName).slice(0, 30);
+  if (!name || !shortName) return err(res, 400, 'Nama panjang dan nama pendek ikon wajib diisi.');
+  setSetting('pwa_name', JSON.stringify({ name, shortName }));
+  res.json({ ok: true, pwaName: pwaNameSettings(), message: 'Nama aplikasi PWA tersimpan. HP yang sudah memasang perlu pasang ulang agar nama ikon berubah.' });
 });
 // ---------- Beranda (admin) ----------
 app.get('/api/dashboard', requireRole('admin'), (req, res) => {
@@ -676,21 +736,21 @@ app.get('/api/dashboard', requireRole('admin'), (req, res) => {
 });
 
 // ---------- Admin: pengguna & anggota SF ----------
-app.get('/api/users', requireRole('admin'), (req, res) => {
+app.get('/api/users', requireRole('superadmin'), (req, res) => {
   const users = db.prepare(
     `SELECT u.*, m.name sf_name FROM users u LEFT JOIN sf_members m ON m.id = u.sf_member_id ORDER BY u.role, u.username`
   ).all().map((u) => ({ ...publicUser(u), sfName: u.sf_name || '' }));
   const sfMembers = db.prepare('SELECT * FROM sf_members ORDER BY name').all();
   res.json({ ok: true, users, sfMembers, regencies: regencyOptions() });
 });
-app.post('/api/users', requireRole('admin'), (req, res) => {
+app.post('/api/users', requireRole('superadmin'), (req, res) => {
   const b = req.body;
   const id = b.id ? Number(b.id) : null;
   const username = clean(b.username), name = clean(b.name) || username, role = clean(b.role);
   const sfMemberId = b.sfMemberId ? Number(b.sfMemberId) : null;
   let regency = clean(b.regency);
   const active = b.active === false ? 0 : 1;
-  if (!username || !['admin', 'gudang', 'kasir', 'sf'].includes(role)) return err(res, 400, 'Username dan role wajib benar.');
+  if (!username || !['superadmin', 'admin', 'gudang', 'kasir', 'sf'].includes(role)) return err(res, 400, 'Username dan role wajib benar.');
   if (role === 'sf' && !sfMemberId) return err(res, 400, 'Role SF wajib dikaitkan ke anggota SF.');
   if (role === 'kasir' || role === 'gudang') {
     const label = role === 'kasir' ? 'kasir' : 'Admin Gudang';
@@ -714,6 +774,13 @@ app.post('/api/users', requireRole('admin'), (req, res) => {
       if (clash) return err(res, 400, `Sudah ada ${label} aktif untuk kabupaten ${regency}. Satu ${label} aktif per kabupaten.`);
     }
   }
+  if (id) {
+    const target = db.prepare('SELECT role FROM users WHERE id = ?').get(id);
+    if (target && target.role === 'superadmin' && (role !== 'superadmin' || !active)) {
+      const supers = db.prepare("SELECT COUNT(*) c FROM users WHERE role = 'superadmin' AND active = 1").get().c;
+      if (supers <= 1) return err(res, 400, 'Ini satu-satunya Super Admin aktif — tidak bisa diturunkan role-nya atau dinonaktifkan.');
+    }
+  }
   const dup = db.prepare('SELECT id FROM users WHERE lower(username) = lower(?) AND id IS NOT ?').get(username, id);
   if (dup) return err(res, 400, 'Username sudah dipakai.');
   if (id) {
@@ -735,12 +802,24 @@ app.post('/api/users', requireRole('admin'), (req, res) => {
       role === 'sf' ? sfMemberId : null, (role === 'kasir' || role === 'gudang') ? regency : '', active);
   res.json({ ok: true, id: Number(info.lastInsertRowid) });
 });
-app.delete('/api/users/:id', requireRole('admin'), (req, res) => {
+app.delete('/api/users/:id', requireRole('superadmin'), (req, res) => {
   const id = Number(req.params.id);
   if (id === req.user.id) return err(res, 400, 'Tidak bisa menghapus akun sendiri.');
+  const target = db.prepare('SELECT role FROM users WHERE id = ?').get(id);
+  if (target && target.role === 'superadmin'
+      && db.prepare("SELECT COUNT(*) c FROM users WHERE role = 'superadmin'").get().c <= 1) {
+    return err(res, 400, 'Ini satu-satunya Super Admin — tidak bisa dihapus.');
+  }
   db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
   db.prepare('DELETE FROM users WHERE id = ?').run(id);
   res.json({ ok: true });
+});
+app.get('/api/sf-members', requireRole('admin'), (req, res) => {
+  res.json({
+    ok: true,
+    sfMembers: db.prepare('SELECT * FROM sf_members ORDER BY name').all(),
+    regencies: regencyOptions(),
+  });
 });
 app.post('/api/sf-members', requireRole('admin'), (req, res) => {
   const id = req.body.id ? Number(req.body.id) : null;
@@ -861,7 +940,7 @@ app.post('/api/products', requireRole('admin', 'gudang'), (req, res) => {
       .run(...fields, id);
   } else {
     const info = db.prepare('INSERT INTO products(name,category,brand,price,cost,stock,min_stock,active) VALUES(?,?,?,?,?,?,?,?)')
-      .run(fields[0], fields[1], fields[2], fields[3], fields[4], req.user.role === 'admin' ? toInt(b.stock) : 0, fields[5], fields[6]);
+      .run(fields[0], fields[1], fields[2], fields[3], fields[4], isAdminRole(req.user) ? toInt(b.stock) : 0, fields[5], fields[6]);
     productId = Number(info.lastInsertRowid);
   }
   // Harga produk ikut tersimpan ke database harga per nama produk.
@@ -1398,7 +1477,7 @@ function resolveSfForUser(req, res) {
   return id;
 }
 app.get('/api/sf/context', requireRole('admin', 'sf'), (req, res) => {
-  const sfMembers = req.user.role === 'admin'
+  const sfMembers = isAdminRole(req.user)
     ? db.prepare('SELECT * FROM sf_members WHERE active = 1 ORDER BY name').all() : [];
   res.json({ ok: true, sfMembers, mySfMemberId: req.user.sf_member_id });
 });
@@ -1667,7 +1746,7 @@ app.get('/api/kasir/history', requireRole('admin', 'kasir', 'gudang'), (req, res
     const { regency, methods, sales, summary, perSf } = kasirSales(req);
     // Daftar pilihan kabupaten hanya untuk admin; kasir/gudang terkunci
     // kabupaten tugasnya sendiri.
-    const regencies = req.user.role === 'admin'
+    const regencies = isAdminRole(req.user)
       ? db.prepare("SELECT DISTINCT regency FROM outlets WHERE regency <> '' ORDER BY regency").all().map((r) => r.regency)
       : [regency].filter(Boolean);
     res.json({ ok: true, regency, regencies, methods, summary, perSf, sales: sales.slice(0, 300) });
