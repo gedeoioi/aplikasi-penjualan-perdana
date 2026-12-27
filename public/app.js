@@ -775,6 +775,11 @@ async function viewTimSf() {
 // ---------- Stok (admin & Admin Gudang): produk, database harga, SN ----------
 let stokRegency = '';
 let moveFilter = { from: '', to: '', type: '' };
+// Bagian menu Stok tertutup secara default; yang terlihat hanya judul,
+// ringkasan singkat, dan tombol Detail. Klik judul membuka isi lengkap,
+// klik lagi menutup. Pilihan terbuka diingat selama sesi agar render ulang
+// setelah aksi (simpan/hapus/upload) tidak menutup bagian yang sedang dipakai.
+const stokOpen = {};
 async function viewStok() {
   const data = await api('/api/products?regency=' + encodeURIComponent(stokRegency) +
     '&moveFrom=' + encodeURIComponent(moveFilter.from) +
@@ -789,8 +794,20 @@ async function viewStok() {
     (availByProduct[c.product_id] = availByProduct[c.product_id] || []).push(`${sfName(c.sf_member_id)}: ${num(c.c)}`);
     availCount[c.product_id] = (availCount[c.product_id] || 0) + c.c;
   }
+  const totalAvail = Object.values(availCount).reduce((a, b) => a + b, 0);
+  const snSum = data.serialSummary || { total: totalAvail, available: totalAvail, sold: 0, out: 0 };
+  // Kepala accordion: judul + ringkasan + tombol Detail/Tutup.
+  const accHead = (id, title, summary, sub = false) => `
+    <div class="acc-head${sub ? ' sub' : ''}" data-acc="${id}" role="button" tabindex="0"
+      aria-expanded="${!!stokOpen[id]}" title="Klik untuk ${stokOpen[id] ? 'menutup' : 'membuka'}">
+      <div class="grow"><${sub ? 'h3' : 'h2'}>${title}</${sub ? 'h3' : 'h2'}>
+      <p class="small muted acc-summary">${summary}</p></div>
+      <button class="ghost small shrink" type="button">${stokOpen[id] ? 'Tutup' : 'Detail'}</button>
+    </div>
+    <div class="acc-body" data-acc-body="${id}"${stokOpen[id] ? '' : ' hidden'}>`;
   $app.innerHTML = headerHtml('Stok') + `
-    <h2>Produk & stok${data.regency ? ' · ' + esc(data.regency) : ''}</h2>
+    ${accHead('produk', `Produk & stok${data.regency ? ' · ' + esc(data.regency) : ''}`,
+      `${num(data.products.length)} produk · ${num(totalAvail)} SN tersedia`)}
     <div class="card">
       ${isAdmin ? `<label>Lihat seperti Admin Gudang kabupaten</label><select id="s-regency">
           <option value="">Semua kabupaten</option>
@@ -814,7 +831,8 @@ async function viewStok() {
       <button class="danger small shrink" data-product-del="${p.id}">Hapus</button></div>`).join('') || '<p class="muted">Belum ada produk. Upload SN dari file akan membuat produk otomatis.</p>'}
       </div>
     </div>
-    <h2>Database Harga</h2>
+    </div>
+    ${accHead('harga', 'Database Harga', `${num(data.prices.length)} harga produk terdaftar`)}
     <div class="card">
       <p class="small muted">Harga jual & modal per nama produk. Setiap upload SN, harga produk otomatis mengikuti database ini sesuai nama produknya.</p>
       <div class="row">
@@ -833,7 +851,11 @@ async function viewStok() {
       <button class="danger small shrink" data-price-del="${r.id}">Hapus</button></div>`).join('') || '<p class="muted">Database harga masih kosong.</p>'}
       </div>
     </div>
-    <h2>Upload SN per produk & SF</h2>
+    </div>
+    ${accHead('sn', 'Nomor Serial (SN)',
+      `${num(snSum.total)} SN · ${num(snSum.available)} tersedia · ${num(snSum.sold)} terjual`)}
+    ${accHead('sn-upload', 'Upload SN per produk & SF',
+      'Pilih produk & SF, lalu upload SN + MSISDN saja', true)}
     <div class="card">
       <p class="small muted">Cara paling gampang: <b>1)</b> pilih produk, <b>2)</b> pilih SF,
       <b>3)</b> upload file atau tempel daftar <b>SN + MSISDN</b> saja. SN otomatis tercatat sebagai
@@ -856,7 +878,9 @@ async function viewStok() {
         <button class="primary" id="s-new-save">Simpan SN</button>
       </div>
     </div>
-    <h2>Upload SN dari file lengkap</h2>
+    </div>
+    ${accHead('sn-file', 'Upload SN dari file lengkap',
+      'Format Nama Produk | SN | MSISDN | Nama SF', true)}
     <div class="card">
       <p class="small muted">Format kolom <b>Nama Produk | SN | MSISDN | Nama SF</b>. MSISDN diisi untuk perdana, kosongkan untuk voucher.
       Nama SF kosong = stok kasir. Nama produk mengikuti file; produk baru dibuat otomatis dan harganya dari Database Harga.
@@ -872,20 +896,45 @@ async function viewStok() {
       <input type="file" id="s-sn-file" accept=".xlsx,.xls,.csv">
       <div id="s-sn-preview"></div>
     </div>
-    <h2>Daftar SN</h2>
+    </div>
+    ${accHead('sn-list', 'Daftar SN',
+      `${num(snSum.total)} SN · ${num(snSum.available)} tersedia`, true)}
     <div class="card">
       <p class="small muted">Pilih per SF atau per produk agar daftarnya ringkas; jumlah pada tiap pilihan mengikuti filter lain yang aktif.</p>
       <div id="s-sn-controls"><p class="muted">Memuat…</p></div>
       <div id="s-sn-list"></div>
     </div>
-    <h2>Riwayat mutasi stok</h2>
+    </div>
+    </div>
+    ${accHead('mutasi', 'Riwayat mutasi stok',
+      `${num((data.moves || []).length)} mutasi ditampilkan${data.regency ? ' · ' + esc(data.regency) : ''}`)}
     <div class="card">
       <p class="small muted">Tracking stok masuk & keluar${data.regency ? ' kabupaten ' + esc(data.regency) : ''}:
       upload SN, mutasi manual, opname, penjualan, dan retur — lengkap tanggal dan jam WITA.</p>
       ${moveFilterHtml('mv', moveFilter)}
       ${moveRowsHtml(data.moves || [], true)}
+    </div>
     </div>`;
   bindHeader();
+  // Accordion menu Stok: klik judul (atau tombol Detail/Tutup) membuka dan
+  // menutup isi bagian; sub-bagian SN berada di dalam isi Nomor Serial.
+  $app.querySelectorAll('[data-acc]').forEach((head) => {
+    const toggle = () => {
+      const id = head.dataset.acc;
+      stokOpen[id] = !stokOpen[id];
+      head.setAttribute('aria-expanded', String(!!stokOpen[id]));
+      head.title = 'Klik untuk ' + (stokOpen[id] ? 'menutup' : 'membuka');
+      head.querySelector('button').textContent = stokOpen[id] ? 'Tutup' : 'Detail';
+      const body = $app.querySelector(`[data-acc-body="${id}"]`);
+      if (body) body.hidden = !stokOpen[id];
+    };
+    head.addEventListener('click', toggle);
+    head.addEventListener('keydown', (e) => {
+      // Tombol Detail/Tutup sudah memicu klik sendiri; jangan dobel.
+      if (e.target.closest('button')) return;
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
+    });
+  });
   document.getElementById('s-regency')?.addEventListener('change', (e) => { stokRegency = e.target.value; viewStok(); });
   document.getElementById('mv-apply')?.addEventListener('click', () => {
     moveFilter = {

@@ -553,8 +553,14 @@ app.get('/api/products', requireRole('admin', 'gudang'), (req, res) => {
     `SELECT product_id, sf_member_id, COUNT(*) c FROM serials WHERE status = 'available' GROUP BY product_id, sf_member_id`
   ).all();
   if (regency) serialCounts = serialCounts.filter((c) => c.sf_member_id && memberIds.has(c.sf_member_id));
+  // Ringkasan jumlah SN untuk kepala accordion Nomor Serial di menu Stok;
+  // Admin Gudang hanya SN milik SF kabupaten tugasnya.
+  let serialRows = db.prepare('SELECT status, sf_member_id FROM serials').all();
+  if (regency) serialRows = serialRows.filter((c) => c.sf_member_id && memberIds.has(c.sf_member_id));
+  const serialSummary = { total: serialRows.length, available: 0, sold: 0, out: 0 };
+  for (const r of serialRows) if (r.status in serialSummary) serialSummary[r.status]++;
   const regencies = [...new Set(db.prepare("SELECT regency FROM sf_members WHERE regency <> ''").all().map((r) => r.regency))].sort();
-  res.json({ ok: true, products, prices, moves, serialCounts, sfMembers, regency, regencies });
+  res.json({ ok: true, products, prices, moves, serialCounts, serialSummary, sfMembers, regency, regencies });
 });
 // Detail stok satu produk: ringkasan, rincian per SF (termasuk stok kasir),
 // daftar SN (filter status + cari SN/MSISDN/nama SF, tanggal masuk & terjual),
