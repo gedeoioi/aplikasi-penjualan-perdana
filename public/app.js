@@ -157,25 +157,38 @@ function bindHeader() {
     go('login');
   });
 }
+// Animasi masuk saat ganti menu saja (bukan render ulang form/filter):
+// kelas dilepas setelah animasi selesai agar perubahan isi berikutnya
+// di menu yang sama tidak ikut beranimasi atau mengganggu isian form.
+function animateMenu(el = $app) {
+  if (!el) return;
+  el.classList.remove('menu-enter');
+  void el.offsetWidth; // paksa reflow agar animasi bisa diulang
+  el.classList.add('menu-enter');
+  clearTimeout(el._menuAnimationTimer);
+  el._menuAnimationTimer = setTimeout(() => el.classList.remove('menu-enter'), 480);
+}
 async function go(tab) {
   state.tab = tab;
   renderTabbar();
   window.scrollTo(0, 0);
   try {
-    if (tab === 'login') return viewLogin();
-    if (tab === 'setup') return viewSetup();
-    if (!state.user) return go('login');
-    if (tab === 'beranda') return await viewBeranda();
-    if (tab === 'kasir' || tab === 'laporan') return await viewKasir();
-    if (tab === 'timsf') return await viewTimSf();
-    if (tab === 'jualan') return await viewJualan();
-    if (tab === 'stok') return await viewStok();
-    if (tab === 'outlet') return await viewOutlet();
-    if (tab === 'pengguna') return await viewPengguna();
+    if (tab === 'login') viewLogin();
+    else if (tab === 'setup') viewSetup();
+    else if (!state.user) return go('login');
+    else if (tab === 'beranda') await viewBeranda();
+    else if (tab === 'kasir' || tab === 'laporan') await viewKasir();
+    else if (tab === 'timsf') await viewTimSf();
+    else if (tab === 'jualan') await viewJualan();
+    else if (tab === 'stok') await viewStok();
+    else if (tab === 'outlet') await viewOutlet();
+    else if (tab === 'pengguna') await viewPengguna();
+    animateMenu();
   } catch (e) {
     $app.innerHTML = headerHtml('') + `<div class="card"><p class="warn">${esc(e.message)}</p>
       <button class="primary" onclick="location.reload()">Muat ulang</button></div>`;
     bindHeader();
+    animateMenu();
   }
 }
 async function boot() {
@@ -967,16 +980,20 @@ async function viewStok() {
   // Sidebar menu Stok + sub-menu tab Nomor Serial: klik menu menampilkan
   // isinya di area utama (satu bagian tampil pada satu waktu).
   $app.querySelectorAll('[data-stok-section]').forEach((b) => b.addEventListener('click', () => {
+    if (stokSection === b.dataset.stokSection) return;
     stokSection = b.dataset.stokSection;
     $app.querySelectorAll('[data-stok-section]').forEach((x) =>
       x.classList.toggle('active', x.dataset.stokSection === stokSection));
     $app.querySelectorAll('[data-stok-panel]').forEach((p) => { p.hidden = p.dataset.stokPanel !== stokSection; });
+    animateMenu($app.querySelector(`[data-stok-panel="${stokSection}"]`));
   }));
   $app.querySelectorAll('[data-sn-tab]').forEach((b) => b.addEventListener('click', () => {
+    if (stokSnTab === b.dataset.snTab) return;
     stokSnTab = b.dataset.snTab;
     $app.querySelectorAll('[data-sn-tab]').forEach((x) =>
       x.classList.toggle('active', x.dataset.snTab === stokSnTab));
     $app.querySelectorAll('[data-sn-panel]').forEach((p) => { p.hidden = p.dataset.snPanel !== stokSnTab; });
+    animateMenu($app.querySelector(`[data-sn-panel="${stokSnTab}"]`));
   }));
   document.getElementById('s-regency')?.addEventListener('change', (e) => { stokRegency = e.target.value; viewStok(); });
   document.getElementById('mv-apply')?.addEventListener('click', () => {

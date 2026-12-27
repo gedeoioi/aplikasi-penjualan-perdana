@@ -165,3 +165,39 @@ button,input,select,textarea{font-family:inherit}
 .theme-toggle{display:flex;gap:4px;background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:4px;margin-top:18px}
 .theme-toggle button{border-radius:999px;padding:8px 20px;font-size:13px;background:transparent;color:var(--muted)}
 .theme-toggle button.active{background:var(--red);color:#fff}
+/* Animasi ganti menu: isi baru memudar sambil naik sedikit, blok di
+   dalamnya masuk berurutan halus dari kanan. Hanya opacity/transform
+   dan selesai di bawah 0,5 detik agar terasa ringan di HP. */
+#tabbar button,.stok-sidebar button,.subtabs button{
+  transition:background-color .25s ease,color .25s ease,border-color .25s ease,transform .15s ease;
+}
+#tabbar button:active,.stok-sidebar button:active,.subtabs button:active{transform:scale(.97)}
+@keyframes menu-enter{
+  from{opacity:0;transform:translateY(14px)}
+  to{opacity:1;transform:translateY(0)}
+}
+@keyframes menu-block-enter{
+  from{opacity:0;transform:translateX(18px)}
+  to{opacity:1;transform:translateX(0)}
+}
+#app.menu-enter > :not(header.top),
+.stok-main > section.menu-enter,
+[data-sn-panel].menu-enter{
+  animation:menu-enter .34s cubic-bezier(.22,.9,.32,1) both;
+}
+#app.menu-enter > :not(header.top) > *,
+.stok-main > section.menu-enter > *,
+[data-sn-panel].menu-enter > *{
+  animation:menu-block-enter .38s cubic-bezier(.22,.9,.32,1) both;
+}
+.menu-enter > :nth-child(2),
+.menu-enter > :not(header.top) > :nth-child(2){animation-delay:.03s}
+.menu-enter > :nth-child(3),
+.menu-enter > :not(header.top) > :nth-child(3){animation-delay:.06s}
+.menu-enter > :nth-child(4),
+.menu-enter > :not(header.top) > :nth-child(4){animation-delay:.09s}
+@media (prefers-reduced-motion:reduce){
+  #tabbar button,.stok-sidebar button,.subtabs button{transition:none}
+  #tabbar button:active,.stok-sidebar button:active,.subtabs button:active{transform:none}
+  .menu-enter,.menu-enter *{animation:none !important}
+}
