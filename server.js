@@ -1476,6 +1476,12 @@ function recordSfSale(user, sfId, outletId, items, paymentMethod, note, priceOve
   if (!outlet) throw new Error('Outlet tidak ditemukan.');
   if (outlet.sf_member_id !== sfId) throw new Error('Outlet ini bukan milik SF tersebut.');
   if (!Array.isArray(items) || !items.length) throw new Error('Tambahkan minimal satu produk.');
+  const productIds = items.map((i) => Number(i.productId));
+  if (new Set(productIds).size !== productIds.length) {
+    throw new Error('Produk yang sama tidak bisa dobel dalam satu kunjungan. Gabungkan jumlahnya di satu baris.');
+  }
+  const allSerialIds = items.flatMap((i) => (Array.isArray(i.serialIds) ? i.serialIds.map(Number) : []));
+  if (new Set(allSerialIds).size !== allSerialIds.length) throw new Error('SN yang sama tidak bisa dipilih dua kali.');
   const group = crypto.randomUUID();
   const today = todayWita();
   const saleIds = [];

@@ -596,7 +596,8 @@ async function viewKasir() {
 }
 
 // ---------- Jualan SF ----------
-let jualan = { sfId: null, outlets: [], products: [], outletId: null, items: {}, method: 'Tunai', note: '', editingGroup: null };
+let jualan = { sfId: null, outlets: [], products: [], outletId: null, rows: [{ productId: null, qty: 0, serialIds: null }], method: 'Tunai', note: '', editingGroup: null };
+const emptyJualanRows = () => [{ productId: null, qty: 0, serialIds: null }];
 async function viewJualan() {
   const ctx = await api('/api/sf/context');
   if (state.user.role === 'sf') jualan.sfId = ctx.mySfMemberId;
@@ -609,7 +610,7 @@ async function viewJualan() {
       <select id="j-sf">${ctx.sfMembers.map((m) => `<option value="${m.id}" ${m.id === jualan.sfId ? 'selected' : ''}>${esc(m.name)}${m.regency ? ' · ' + esc(m.regency) : ''}</option>`).join('')}</select></div>
       <div id="jualan-main"></div>`;
     document.getElementById('j-sf').addEventListener('change', (e) => {
-      jualan = { ...jualan, sfId: Number(e.target.value), outletId: null, items: {}, editingGroup: null };
+      jualan = { ...jualan, sfId: Number(e.target.value), outletId: null, rows: emptyJualanRows(), editingGroup: null };
       renderJualanMain();
     });
   } else {
@@ -628,20 +629,32 @@ async function renderJualanMain() {
   jualan.outlets = outletsData.outlets;
   jualan.products = productsData.products;
   const agg = salesData.todayAgg;
-  const productRows = jualan.products.map((p) => {
-    const item = jualan.items[p.id] || { qty: 0, serialIds: null };
-    return `<div class="list-item"><div class="grow">
-        <b>${esc(p.name)}</b> · <span class="price">${rp(p.price)}</span><br>
-        <span class="small muted">SN tersedia milik SF ini: ${num(p.available)}${item.serialIds ? ' · SN dipilih manual' : ''}</span>
+  if (!jualan.rows.length) jualan.rows = emptyJualanRows();
+  const chosenIds = new Set(jualan.rows.map((r) => r.productId).filter(Boolean));
+  const productRows = jualan.rows.map((row, idx) => {
+    const p = jualan.products.find((x) => x.id === row.productId);
+    const options = jualan.products.map((x) => {
+      const taken = chosenIds.has(x.id) && x.id !== row.productId;
+      return `<option value="${x.id}" ${x.id === row.productId ? 'selected' : ''} ${taken ? 'disabled' : ''}>${esc(x.name)} \u2014 ${rp(x.price)} \u2014 SN tersedia ${num(x.available)}${taken ? ' (sudah dipilih)' : ''}</option>`;
+    }).join('');
+    return `<div class="list-item" style="align-items:flex-start"><div class="grow">
+        <label>Produk ${idx + 1}</label>
+        <select data-jproduct="${idx}">
+          <option value="">\u2014 Pilih produk \u2014</option>${options}
+        </select>
+        ${p ? `<span class="small muted">Harga satuan <span class="price">${rp(p.price)}</span> \u00b7 SN tersedia milik SF ini: ${num(p.available)}${row.serialIds ? ' \u00b7 SN dipilih manual' : ' \u00b7 SN tertua otomatis'}</span>`
+            : '<span class="small muted">Pilih produk dari dropdown.</span>'}
       </div>
       <div class="stepper shrink">
-        <button data-jdec="${p.id}">−</button><span class="qty">${item.qty}</span><button data-jinc="${p.id}">+</button>
+        <button data-jdec="${idx}" ${!p || row.qty <= 0 ? 'disabled' : ''}>\u2212</button><span class="qty">${row.qty}</span><button data-jinc="${idx}" ${!p || row.qty >= p.available ? 'disabled' : ''}>+</button>
       </div>
-      <button class="ghost small shrink" data-pick-sn="${p.id}">Pilih SN</button>
+      <button class="ghost small shrink" data-pick-sn="${idx}" ${p ? '' : 'disabled'}>Pilih SN${row.serialIds ? ` (${num(row.serialIds.length)} dipilih)` : ''}</button>
+      ${jualan.rows.length > 1 ? `<button class="danger small shrink" data-jdel="${idx}" title="Hapus baris produk" aria-label="Hapus baris produk">\u{1F5D1}\uFE0F</button>` : ''}
     </div>`;
   }).join('');
-  const totalQty = Object.values(jualan.items).reduce((a, i) => a + i.qty, 0);
-  const total = jualan.products.reduce((a, p) => a + ((jualan.items[p.id]?.qty || 0) * p.price), 0);
+  const filledRows = jualan.rows.filter((r) => r.productId && r.qty > 0);
+  const totalQty = filledRows.reduce((a, r) => a + r.qty, 0);
+  const total = filledRows.reduce((a, r) => a + r.qty * (jualan.products.find((p) => p.id === r.productId)?.price || 0), 0);
   // Kelompokkan riwayat per kunjungan outlet.
   const visits = {};
   for (const s of salesData.sales) (visits[s.visit_group] = visits[s.visit_group] || []).push(s);
@@ -680,7 +693,8 @@ async function renderJualanMain() {
       </select>
       ${jualan.outlets.length ? '' : '<p class="small warn">Belum ada outlet untuk SF ini. Admin perlu upload database outlet.</p>'}
       <h3>Produk</h3>
-      ${productRows || '<p class="muted">Belum ada produk.</p>'}
+      ${jualan.products.length ? productRows : '<p class="muted">Belum ada produk.</p>'}
+      ${jualan.products.length ? `<button class="ghost" id="j-add-product" ${jualan.rows.length >= jualan.products.length ? 'disabled' : ''} style="margin-top:10px">+ Tambah produk</button>` : ''}
       <label style="margin-top:12px">Metode pembayaran</label>
       <div class="seg">
         <button id="j-pay-tunai" class="${jualan.method === 'Tunai' ? 'active' : ''}">Tunai</button>
@@ -688,7 +702,7 @@ async function renderJualanMain() {
         <button id="j-pay-finpay" class="${jualan.method === 'Finpay' ? 'active' : ''}">Finpay</button>
       </div>
       <label>Catatan (opsional)</label><input id="j-note" value="${esc(jualan.note)}">
-      <p>Total: <b>${num(totalQty)} pcs · <span class="price">${rp(total)}</span></b></p>
+      <p>Total: <b>${num(totalQty)} pcs dari ${num(filledRows.length)} produk = <span class="price">${rp(total)}</span></b></p>
       <div class="row">
         <button class="primary" id="j-save">${jualan.editingGroup ? 'Simpan perubahan' : 'Catat penjualan'}</button>
         ${jualan.editingGroup ? '<button class="ghost shrink" id="j-cancel-edit">Batal</button>' : ''}
@@ -714,33 +728,50 @@ async function renderJualanMain() {
     const o = jualan.outlets.find((x) => x.id === jualan.outletId);
     if (o) search.value = o.name;
   });
+  main.querySelectorAll('[data-jproduct]').forEach((sel) => sel.addEventListener('change', () => {
+    const row = jualan.rows[Number(sel.dataset.jproduct)];
+    row.productId = Number(sel.value) || null;
+    row.serialIds = null;
+    const p = jualan.products.find((x) => x.id === row.productId);
+    row.qty = p && p.available > 0 ? 1 : 0;
+    renderJualanMain();
+  }));
   main.querySelectorAll('[data-jinc]').forEach((b) => b.addEventListener('click', () => {
-    const id = b.dataset.jinc;
-    const p = jualan.products.find((x) => x.id == id);
-    const item = jualan.items[id] || { qty: 0, serialIds: null };
-    if (item.qty >= p.available) return toast('SN tersedia tidak cukup.', true);
-    item.qty++; item.serialIds = null; jualan.items[id] = item;
+    const row = jualan.rows[Number(b.dataset.jinc)];
+    const p = jualan.products.find((x) => x.id === row.productId);
+    if (!p) return;
+    if (row.qty >= p.available) return toast('SN tersedia tidak cukup.', true);
+    row.qty++; row.serialIds = null;
     renderJualanMain();
   }));
   main.querySelectorAll('[data-jdec]').forEach((b) => b.addEventListener('click', () => {
-    const id = b.dataset.jdec;
-    const item = jualan.items[id] || { qty: 0, serialIds: null };
-    item.qty = Math.max(item.qty - 1, 0); item.serialIds = null;
-    if (!item.qty) delete jualan.items[id]; else jualan.items[id] = item;
+    const row = jualan.rows[Number(b.dataset.jdec)];
+    row.qty = Math.max(row.qty - 1, 0); row.serialIds = null;
     renderJualanMain();
   }));
+  main.querySelectorAll('[data-jdel]').forEach((b) => b.addEventListener('click', () => {
+    jualan.rows.splice(Number(b.dataset.jdel), 1);
+    if (!jualan.rows.length) jualan.rows = emptyJualanRows();
+    renderJualanMain();
+  }));
+  document.getElementById('j-add-product')?.addEventListener('click', () => {
+    if (jualan.rows.length >= jualan.products.length) return toast('Semua jenis produk sudah ditambahkan.', true);
+    jualan.rows.push({ productId: null, qty: 0, serialIds: null });
+    renderJualanMain();
+  });
   main.querySelectorAll('[data-pick-sn]').forEach((b) => b.addEventListener('click', () => pickSerials(Number(b.dataset.pickSn))));
   document.getElementById('j-pay-tunai').addEventListener('click', () => { jualan.method = 'Tunai'; renderJualanMain(); });
   document.getElementById('j-pay-transfer').addEventListener('click', () => { jualan.method = 'Transfer'; renderJualanMain(); });
   document.getElementById('j-pay-finpay').addEventListener('click', () => { jualan.method = 'Finpay'; renderJualanMain(); });
   document.getElementById('j-note').addEventListener('input', (e) => { jualan.note = e.target.value; });
   document.getElementById('j-cancel-edit')?.addEventListener('click', () => {
-    jualan = { ...jualan, outletId: null, items: {}, note: '', editingGroup: null };
+    jualan = { ...jualan, outletId: null, rows: emptyJualanRows(), note: '', editingGroup: null };
     renderJualanMain();
   });
   document.getElementById('j-save').addEventListener('click', async () => {
-    const items = Object.entries(jualan.items).filter(([, i]) => i.qty > 0)
-      .map(([productId, i]) => ({ productId: Number(productId), qty: i.qty, serialIds: i.serialIds || undefined }));
+    const items = jualan.rows.filter((r) => r.productId && r.qty > 0)
+      .map((r) => ({ productId: r.productId, qty: r.qty, serialIds: r.serialIds || undefined }));
+    if (new Set(items.map((i) => i.productId)).size !== items.length) return toast('Produk yang sama tidak bisa dobel. Gabungkan jumlahnya di satu baris.', true);
     if (!jualan.outletId) return toast('Pilih outlet dulu.', true);
     if (!items.length) return toast('Tambahkan minimal satu produk.', true);
     try {
@@ -748,7 +779,7 @@ async function renderJualanMain() {
       if (jualan.editingGroup) await api('/api/sf/sales/' + jualan.editingGroup, { method: 'PUT', body });
       else await api('/api/sf/sales', { method: 'POST', body });
       toast('Penjualan tercatat.');
-      jualan = { ...jualan, outletId: null, items: {}, note: '', editingGroup: null };
+      jualan = { ...jualan, outletId: null, rows: emptyJualanRows(), note: '', editingGroup: null };
       renderJualanMain();
     } catch (e) { toast(e.message, true); }
   });
@@ -758,8 +789,7 @@ async function renderJualanMain() {
     jualan.outletId = rows[0].outlet_id;
     jualan.method = rows[0].payment_method;
     jualan.note = rows[0].note || '';
-    jualan.items = {};
-    for (const r of rows) jualan.items[r.product_id] = { qty: r.qty, serialIds: null };
+    jualan.rows = rows.map((r) => ({ productId: r.product_id, qty: r.qty, serialIds: null }));
     renderJualanMain();
     window.scrollTo(0, 0);
     toast('Mode ubah: SN akan dipilih ulang dari yang tersedia (SN lama dilepas dulu saat disimpan).');
@@ -774,10 +804,13 @@ async function renderJualanMain() {
   }));
   bindPrintButtons(main);
 }
-async function pickSerials(productId) {
+async function pickSerials(rowIdx) {
+  const row = jualan.rows[rowIdx];
+  const productId = row?.productId;
   const p = jualan.products.find((x) => x.id === productId);
+  if (!p) return;
   const data = await api(`/api/sf/serials?sfMemberId=${jualan.sfId}&productId=${productId}`);
-  const chosen = new Set(jualan.items[productId]?.serialIds || []);
+  const chosen = new Set(row.serialIds || []);
   const box = modal(`<h3 style="margin-top:0">Pilih SN · ${esc(p.name)}</h3>
     <p class="small muted">Kosongkan pilihan untuk memakai SN tertua otomatis sesuai jumlah.</p>
     <div style="max-height:50vh;overflow:auto">
@@ -791,12 +824,12 @@ async function pickSerials(productId) {
     </div>`);
   box.querySelector('#pick-ok').addEventListener('click', () => {
     const ids = [...box.querySelectorAll('input:checked')].map((i) => Number(i.value));
-    if (ids.length) jualan.items[productId] = { qty: ids.length, serialIds: ids };
-    else delete jualan.items[productId];
+    if (ids.length) { row.qty = ids.length; row.serialIds = ids; }
+    else { row.qty = 0; row.serialIds = null; }
     closeModal(); renderJualanMain();
   });
   box.querySelector('#pick-auto').addEventListener('click', () => {
-    if (jualan.items[productId]) jualan.items[productId].serialIds = null;
+    row.serialIds = null;
     closeModal(); renderJualanMain();
   });
 }
