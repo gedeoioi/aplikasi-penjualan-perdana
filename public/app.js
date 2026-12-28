@@ -1635,6 +1635,7 @@ async function viewPengguna() {
   const data = await api('/api/users');
   const ts = await api('/api/turnstile').catch(() => null);
   const bk = await api('/api/backups').catch(() => null);
+  const rst = await api('/api/reset-test-data').catch(() => null);
   const ps = await fetchPrintSettings(true).catch(() => ({
     companyName: 'PT Cahaya Gemilang Cellular', address: '', phone: '', headerNote: '', footerNote: '',
   }));
@@ -1702,6 +1703,21 @@ async function viewPengguna() {
       </div>
       <p class="small muted">Memulihkan backup: hentikan aplikasi, ganti file <b>data/aplikasi.db</b>
       dengan file backup (hapus juga aplikasi.db-wal dan aplikasi.db-shm bila ada), lalu jalankan lagi.</p>
+    </div>
+    <h2>Reset Data Tes</h2>
+    <div class="card">
+      <p class="small muted">Menghapus data tes supaya aplikasi bersih dimulai dari awal:
+      <b>penjualan, SN, produk, Database Harga, dan mutasi stok</b> dihapus permanen.
+      <b>Outlet (termasuk NO RS), anggota SF, akun user/role, dan pengaturan tetap.</b>
+      Tindakan ini tidak bisa dibatalkan — buat backup dulu bila ragu.</p>
+      ${rst ? `<p class="small">Saat ini: <b>${rst.counts.sales}</b> penjualan · <b>${rst.counts.serials}</b> SN ·
+      <b>${rst.counts.products}</b> produk · <b>${rst.counts.productPrices}</b> harga ·
+      <b>${rst.counts.stockMoves}</b> mutasi stok. Yang tetap: <b>${rst.counts.outlets}</b> outlet ·
+      <b>${rst.counts.sfMembers}</b> anggota SF · <b>${rst.counts.users}</b> user.</p>` : ''}
+      <label>Ketik RESET untuk konfirmasi</label>
+      <input id="rst-confirm" autocomplete="off" placeholder="RESET">
+      <button class="danger" id="rst-run" style="margin-top:12px">Reset data tes sekarang</button>
+      <p class="small muted" id="rst-result"></p>
     </div>
     <h2>Captcha Cloudflare (Turnstile)</h2>
     <div class="card">
@@ -1780,6 +1796,19 @@ async function viewPengguna() {
       toast('Backup diunduh: ' + name);
     } catch (e) { toast(e.message, true); }
   }));
+  document.getElementById('rst-run')?.addEventListener('click', async () => {
+    const confirmText = document.getElementById('rst-confirm').value;
+    if (confirmText !== 'RESET') { toast('Ketik RESET persis untuk konfirmasi.', true); return; }
+    if (!confirm('Reset data tes sekarang? Penjualan, SN, produk, harga, dan mutasi stok dihapus permanen. Outlet, anggota SF, user, dan pengaturan tetap.')) return;
+    try {
+      const r = await api('/api/reset-test-data', { method: 'POST', body: { confirm: confirmText } });
+      const msg = `Selesai: ${r.before.sales} penjualan, ${r.before.serials} SN, ${r.before.products} produk, ${r.before.productPrices} harga, ${r.before.stockMoves} mutasi stok dihapus. Tetap: ${r.after.outlets} outlet, ${r.after.sfMembers} anggota SF, ${r.after.users} user.`;
+      toast(msg);
+      await viewPengguna();
+      const el = document.getElementById('rst-result');
+      if (el) el.textContent = msg;
+    } catch (e) { toast(e.message, true); }
+  });
   document.getElementById('ts-save')?.addEventListener('click', async () => {
     try {
       const r = await api('/api/turnstile', { method: 'POST', body: {

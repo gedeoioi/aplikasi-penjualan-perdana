@@ -694,6 +694,36 @@ app.get('/api/backups/:name/download', requireRole('superadmin'), (req, res) => 
   res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
   res.sendFile(file);
 });
+// Reset data tes (Super Admin): hapus penjualan, SN, produk, Database
+// Harga, dan mutasi stok. Outlet (+NO RS), anggota SF, user/role, dan
+// pengaturan tetap. Konfirmasi wajib ketik RESET persis.
+function resetTestCounts() {
+  const one = (t) => db.prepare(`SELECT COUNT(*) c FROM ${t}`).get().c;
+  return {
+    sales: one('sales'), serials: one('serials'), products: one('products'),
+    productPrices: one('product_prices'), stockMoves: one('stock_moves'),
+    outlets: one('outlets'), sfMembers: one('sf_members'), users: one('users'),
+  };
+}
+app.get('/api/reset-test-data', requireRole('superadmin'), (req, res) => {
+  res.json({ ok: true, counts: resetTestCounts() });
+});
+app.post('/api/reset-test-data', requireRole('superadmin'), (req, res) => {
+  if (!req.body || req.body.confirm !== 'RESET') {
+    return err(res, 400, 'Konfirmasi tidak cocok. Ketik RESET persis untuk melanjutkan.');
+  }
+  const before = resetTestCounts();
+  db.exec('BEGIN');
+  try {
+    db.exec('DELETE FROM serials; DELETE FROM stock_moves; DELETE FROM sales; DELETE FROM products; DELETE FROM product_prices;');
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch (_) {}
+    return err(res, 500, 'Reset gagal, tidak ada data yang dihapus: ' + e.message);
+  }
+  const after = resetTestCounts();
+  res.json({ ok: true, before, after, message: 'Data tes sudah direset. Outlet, anggota SF, user, dan pengaturan tetap.' });
+});
 // Kop & format cetakan: semua role yang login boleh membaca (untuk mencetak
 // bukti/laporan), hanya admin utama yang boleh mengubah.
 app.get('/api/print-settings', requireRole(), (req, res) => {
