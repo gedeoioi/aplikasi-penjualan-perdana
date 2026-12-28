@@ -216,10 +216,170 @@ function printDocHtml(ps, title, bodyHtml) {
     ${ps.footerNote ? `<div class="print-footer">${esc(ps.footerNote)}</div>` : ''}
   </div>`;
 }
+// ---------- Print printer thermal Bluetooth (ESC/POS, Web Bluetooth) ----------
+// Khusus bukti penjualan SF: tombol Print di pratinjau mengirim struk
+// langsung ke printer thermal Bluetooth 58mm/80mm dari Chrome Android.
+// Lebar kertas dan printer terakhir diingat di perangkat ini. Browser
+// tanpa Web Bluetooth (iPhone/Safari/Firefox) diarahkan ke Cetak/PDF.
+const BT_SERVICES = [0x18f0, 0xff00, 0xffe0, 0xfff0, 0xffe5, '6e400001-b5a3-f393-e0a9-e50e24dcca9e'];
+let btDevice = null;
+let btCharacteristic = null;
+function btPaperWidth() {
+  try { return localStorage.getItem('btPrinterWidth') === '80' ? 80 : 58; } catch (e) { return 58; }
+}
+function btCharsPerLine() { return btPaperWidth() === 80 ? 48 : 32; }
+function btSavedPrinterName() {
+  try { return localStorage.getItem('btPrinterName') || ''; } catch (e) { return ''; }
+}
+function btClean(text) {
+  return String(text ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/[^\x20-\x7e]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+function btWrap(text, width) {
+  const words = btClean(text).split(' ').filter(Boolean);
+  if (!words.length) return [];
+  const lines = [];
+  let line = '';
+  for (const word of words) {
+    const parts = word.length > width ? word.match(new RegExp('.{1,' + width + '}', 'g')) : [word];
+    for (const part of parts) {
+      if (!line) line = part;
+      else if ((line + ' ' + part).length <= width) line += ' ' + part;
+      else { lines.push(line); line = part; }
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+function btCenter(text, width) {
+  return btWrap(text, width).map((l) => ' '.repeat(Math.max(0, Math.floor((width - l.length) / 2))) + l);
+}
+function btLeftRight(left, right, width) {
+  const l = btClean(left);
+  const r = btClean(right);
+  if ((l + ' ' + r).length <= width) return [l + ' '.repeat(width - l.length - r.length) + r];
+  return [...btWrap(l, width), ' '.repeat(Math.max(0, width - r.length)) + r];
+}
+// Susun baris struk bukti penjualan; tiap baris tidak melebihi lebar kertas.
+function btReceiptLines(d, width) {
+  const ps = d.printSettings || {};
+  const rows = d.sales || [];
+  const first = rows[0] || {};
+  const lines = [];
+  const push = (text, opts = {}) => lines.push({ text, bold: !!opts.bold, big: !!opts.big });
+  btCenter(ps.companyName || 'PT Cahaya Gemilang Cellular', width).forEach((l) => push(l, { bold: true, big: true }));
+  [ps.address, ps.phone ? 'Telp. ' + ps.phone : '', ps.headerNote].filter(Boolean)
+    .forEach((v) => btCenter(v, width).forEach((l) => push(l)));
+  btCenter('BUKTI PENJUALAN SF', width).forEach((l) => push(l, { bold: true }));
+  push('-'.repeat(width));
+  const tanggal = fmtTanggal(first.sale_date).replace(/<[^>]*>/g, '');
+  const jam = fmtWita(first.created_at).replace(/<[^>]*>/g, '');
+  btWrap('Tanggal : ' + tanggal + ' ' + jam, width).forEach((l) => push(l));
+  btWrap('SF      : ' + (first.sf_name || '-'), width).forEach((l) => push(l));
+  btWrap('Outlet  : ' + (first.outlet_name || '-') + (first.regency ? ' - ' + first.regency : ''), width).forEach((l) => push(l));
+  btWrap('Bayar   : ' + (first.payment_method || '-'), width).forEach((l) => push(l));
+  if (first.note) btWrap('Catatan : ' + first.note, width).forEach((l) => push(l));
+  push('-'.repeat(width));
+  rows.forEach((s) => {
+    btWrap(s.product_name, width).forEach((l) => push(l));
+    btLeftRight(' ' + num(s.qty) + ' x ' + rp(s.unit_price), rp(s.total), width).forEach((l) => push(l));
+  });
+  push('-'.repeat(width));
+  btLeftRight('TOTAL ' + num(d.qty) + ' pcs', rp(d.total), width).forEach((l) => push(l, { bold: true }));
+  push('');
+  const half = Math.floor(width / 2);
+  push('SF'.padEnd(half) + 'Outlet');
+  push(''); push(''); push('');
+  const sfName = btClean(first.sf_name || '').slice(0, half - 1);
+  const outletName = btClean(first.outlet_name || '').slice(0, width - half);
+  push(sfName.padEnd(half) + outletName);
+  if (ps.footerNote) {
+    push('');
+    btCenter(ps.footerNote, width).forEach((l) => push(l));
+  }
+  return lines;
+}
+function btReceiptBytes(d) {
+  const width = btCharsPerLine();
+  const out = [0x1b, 0x40]; // ESC @ inisialisasi
+  const enc = new TextEncoder();
+  btReceiptLines(d, width).forEach((line) => {
+    out.push(0x1b, 0x61, 0x00); // rata kiri (pemusatan sudah di teks)
+    out.push(0x1b, 0x45, line.bold ? 1 : 0); // tebal
+    out.push(0x1d, 0x21, line.big ? 0x11 : 0x00); // ukuran huruf
+    const text = line.big ? line.text.trim().slice(0, Math.floor(width / 2)) : line.text;
+    const centered = line.big
+      ? ' '.repeat(Math.max(0, Math.floor((Math.floor(width / 2) - text.length) / 2))) + text
+      : text;
+    enc.encode(btClean(centered) || ' ').forEach((b) => out.push(b));
+    out.push(0x0a);
+  });
+  out.push(0x1b, 0x45, 0, 0x1d, 0x21, 0x00);
+  out.push(0x0a, 0x0a, 0x0a, 0x0a); // umpan kertas
+  out.push(0x1d, 0x56, 0x00); // potong kertas (bila printer punya cutter)
+  return new Uint8Array(out);
+}
+async function btFindWritable(server) {
+  const services = await server.getPrimaryServices();
+  for (const service of services) {
+    const chars = await service.getCharacteristics().catch(() => []);
+    const writable = chars.find((c) => c.properties.write || c.properties.writeWithoutResponse);
+    if (writable) return writable;
+  }
+  return null;
+}
+async function btConnect(forcePick, status) {
+  if (!navigator.bluetooth) {
+    throw new Error('Browser ini tidak mendukung Print Bluetooth. Pakai Chrome Android, atau gunakan tombol Cetak / Simpan PDF.');
+  }
+  if (!forcePick && btDevice && btCharacteristic && btDevice.gatt.connected) return btCharacteristic;
+  if (!forcePick && !btDevice && navigator.bluetooth.getDevices) {
+    // Coba sambung lagi ke printer terakhir tanpa memilih ulang.
+    const savedId = (() => { try { return localStorage.getItem('btPrinterId') || ''; } catch (e) { return ''; } })();
+    const known = await navigator.bluetooth.getDevices().catch(() => []);
+    btDevice = known.find((dev) => dev.id === savedId) || null;
+  }
+  if (forcePick || !btDevice) {
+    if (status) status('Pilih printer thermal Bluetooth…');
+    btDevice = await navigator.bluetooth.requestDevice({
+      acceptAllDevices: true, optionalServices: BT_SERVICES,
+    });
+    btCharacteristic = null;
+  }
+  if (status) status('Menyambung ke ' + (btDevice.name || 'printer') + '…');
+  const server = await btDevice.gatt.connect();
+  btCharacteristic = await btFindWritable(server);
+  if (!btCharacteristic) {
+    btDevice.gatt.disconnect();
+    throw new Error('Printer terhubung tapi tidak ditemukan jalur cetaknya. Coba tombol Ganti printer dan pilih printer thermal lain.');
+  }
+  try {
+    localStorage.setItem('btPrinterName', btDevice.name || 'Printer Bluetooth');
+    localStorage.setItem('btPrinterId', btDevice.id || '');
+  } catch (e) { /* abaikan */ }
+  return btCharacteristic;
+}
+async function btPrintVisit(d, forcePick, status) {
+  const characteristic = await btConnect(forcePick, status);
+  const bytes = btReceiptBytes(d);
+  if (status) status('Mencetak ke ' + (btDevice.name || 'printer') + '…');
+  const chunkSize = 100;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.slice(i, i + chunkSize);
+    if (characteristic.properties.writeWithoutResponse && characteristic.writeValueWithoutResponse) {
+      await characteristic.writeValueWithoutResponse(chunk);
+    } else {
+      await characteristic.writeValue(chunk);
+    }
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  if (status) status('Struk terkirim ke ' + (btDevice.name || 'printer') + '.');
+}
 // Pratinjau cetak bersih di modal; tombol Cetak/Simpan PDF memakai
 // window.print() dan CSS cetak hanya mencetak dokumennya (menu/tombol
-// aplikasi tidak ikut tercetak).
-function openPrintPreview(title, docHtml) {
+// aplikasi tidak ikut tercetak). Bila btVisitData ada (bukti penjualan),
+// tombol Print mengirim struk ke printer thermal Bluetooth.
+function openPrintPreview(title, docHtml, btVisitData) {
   let area = document.getElementById('print-area');
   if (!area) {
     area = document.createElement('div');
@@ -227,8 +387,26 @@ function openPrintPreview(title, docHtml) {
     document.body.appendChild(area);
   }
   area.innerHTML = docHtml;
+  const btSupported = !!navigator.bluetooth;
+  const savedPrinter = btSavedPrinterName();
+  const btBox = btVisitData ? `<div class="bt-print-box">
+    <div class="row" style="align-items:flex-end">
+      <div><label>Lebar kertas printer</label>
+        <select id="bt-width">
+          <option value="58" ${btPaperWidth() === 58 ? 'selected' : ''}>58mm</option>
+          <option value="80" ${btPaperWidth() === 80 ? 'selected' : ''}>80mm</option>
+        </select></div>
+      <button class="primary shrink" id="bt-print">🖨️ Print</button>
+      <button class="ghost shrink" id="bt-change">Ganti printer</button>
+    </div>
+    <p class="small muted" id="bt-status">${btSupported
+      ? (savedPrinter ? 'Printer terakhir: ' + esc(savedPrinter) + '. Ketuk Print untuk mencetak struk ke printer thermal Bluetooth.'
+        : 'Ketuk Print lalu pilih printer thermal Bluetooth (Chrome Android).')
+      : 'Browser ini tidak mendukung Print Bluetooth (perlu Chrome Android). Gunakan tombol Cetak / Simpan PDF di bawah.'}</p>
+  </div>` : '';
   const box = modal(`<h3 style="margin-top:0">${esc(title)}</h3>
     <div class="print-preview">${docHtml}</div>
+    ${btBox}
     <p class="small muted">Cetak ke printer atau simpan sebagai PDF dari dialog cetak browser/HP.
     Bila dialog tidak terbuka di aplikasi ini, pakai menu Cetak pada browser.</p>
     <div class="row">
@@ -237,6 +415,29 @@ function openPrintPreview(title, docHtml) {
     </div>`);
   box.querySelector('#print-now').addEventListener('click', () => window.print());
   box.querySelector('#print-close').addEventListener('click', closeModal);
+  if (btVisitData) {
+    const statusEl = box.querySelector('#bt-status');
+    const status = (msg) => { statusEl.textContent = msg; };
+    box.querySelector('#bt-width').addEventListener('change', (e) => {
+      try { localStorage.setItem('btPrinterWidth', e.target.value); } catch (err) { /* abaikan */ }
+    });
+    const runPrint = async (forcePick) => {
+      const btn = box.querySelector('#bt-print');
+      btn.disabled = true;
+      try {
+        await btPrintVisit(btVisitData, forcePick, status);
+        toast('Struk terkirim ke printer Bluetooth.');
+      } catch (e) {
+        const msg = e && e.name === 'NotFoundError'
+          ? 'Tidak ada printer dipilih. Ketuk Print lagi lalu pilih printer thermal Bluetooth.'
+          : (e.message || 'Gagal mencetak ke printer Bluetooth.');
+        status(msg);
+        toast(msg, true);
+      } finally { btn.disabled = false; }
+    };
+    box.querySelector('#bt-print').addEventListener('click', () => runPrint(false));
+    box.querySelector('#bt-change').addEventListener('click', () => runPrint(true));
+  }
 }
 async function printVisit(group) {
   const d = await api('/api/print/visit/' + encodeURIComponent(group));
@@ -265,7 +466,7 @@ async function printVisit(group) {
       <div>SF<br><br><br><span class="print-sign-line">${esc(first.sf_name || '')}</span></div>
       <div>Outlet<br><br><br><span class="print-sign-line">${esc(first.outlet_name)}</span></div>
     </div>`;
-  openPrintPreview('Bukti Penjualan SF', printDocHtml(d.printSettings, 'Bukti Penjualan SF', body));
+  openPrintPreview('Bukti Penjualan SF', printDocHtml(d.printSettings, 'Bukti Penjualan SF', body), d);
 }
 async function printKasirReport() {
   const d = await api('/api/kasir/laporan?' + kasirParams().toString());

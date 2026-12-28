@@ -252,6 +252,8 @@ button,input,select,textarea{font-family:inherit}
 .print-sign>div{text-align:center;width:42%}
 .print-sign-line{border-top:1px solid #17202e;padding-top:4px;display:inline-block;min-width:140px;color:#17202e}
 .print-footer{margin-top:18px;font-size:12px;color:#556070;border-top:1px solid #e3e8ef;padding-top:8px}
+.bt-print-box{border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin:8px 0}
+.bt-print-box p{margin:8px 0 0}
 @media print{
   @page{margin:14mm}
   body{padding:0;background:#fff}
