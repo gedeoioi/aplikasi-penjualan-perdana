@@ -5,6 +5,8 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const net = require('net');
+const tls = require('tls');
 const express = require('express');
 const XLSX = require('xlsx');
 
@@ -59,8 +61,14 @@ CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '',
   pass_hash TEXT NOT NULL, salt TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('superadmin','admin','gudang','kasir','sf')),
   sf_member_id INTEGER REFERENCES sf_members(id), regency TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
   active INTEGER NOT NULL DEFAULT 1, failed_attempts INTEGER NOT NULL DEFAULT 0,
   locked_until INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS login_otps (
+  id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+  code_hash TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+  resend_count INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER NOT NULL, last_sent_at INTEGER NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS products (
@@ -118,9 +126,11 @@ CREATE TABLE IF NOT EXISTS stock_moves (
         id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '',
         pass_hash TEXT NOT NULL, salt TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('superadmin','admin','gudang','kasir','sf')),
         sf_member_id INTEGER REFERENCES sf_members(id), regency TEXT NOT NULL DEFAULT '',
+        email TEXT NOT NULL DEFAULT '',
         active INTEGER NOT NULL DEFAULT 1, failed_attempts INTEGER NOT NULL DEFAULT 0,
         locked_until INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')));
-      INSERT INTO users_baru SELECT * FROM users;
+      INSERT INTO users_baru(id,username,name,pass_hash,salt,role,sf_member_id,regency,active,failed_attempts,locked_until,created_at)
+        SELECT id,username,name,pass_hash,salt,role,sf_member_id,regency,active,failed_attempts,locked_until,created_at FROM users;
       DROP TABLE users;
       ALTER TABLE users_baru RENAME TO users;
       COMMIT;
@@ -162,6 +172,19 @@ CREATE TABLE IF NOT EXISTS stock_moves (
   if (!cols.includes('no_rs')) {
     db.exec("ALTER TABLE outlets ADD COLUMN no_rs TEXT NOT NULL DEFAULT ''");
   }
+}
+
+// Migrasi: email per user untuk OTP login Super Admin/Admin.
+{
+  const cols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+  if (!cols.includes('email')) {
+    db.exec("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''");
+  }
+  db.exec(`CREATE TABLE IF NOT EXISTS login_otps (
+    id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+    code_hash TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+    resend_count INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER NOT NULL, last_sent_at INTEGER NOT NULL, created_at INTEGER NOT NULL)`);
 }
 
 // ---------- Helper ----------
@@ -312,7 +335,7 @@ function requireRole(...roles) {
 }
 const isAdminRole = (u) => !!u && (u.role === 'admin' || u.role === 'superadmin');
 function publicUser(u) {
-  return { id: u.id, username: u.username, name: u.name, role: u.role, sfMemberId: u.sf_member_id, regency: u.regency, active: !!u.active };
+  return { id: u.id, username: u.username, name: u.name, role: u.role, sfMemberId: u.sf_member_id, regency: u.regency, email: u.email || '', active: !!u.active };
 }
 // Kabupaten dibandingkan tanpa spasi/kapital: "Karang Asem" = "Karangasem".
 const regKey = (v) => clean(v).toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -514,6 +537,291 @@ async function turnstileSiteverify(secretKey, token, remoteIp) {
   return res.json();
 }
 
+
+// ---------- OTP email login Admin ----------
+// OTP hanya untuk Super Admin dan Admin, setelah password benar.
+// SF/Kasir/Admin Gudang cukup password. Selama pengirim email belum
+// lengkap/aktif, atau admin belum punya email, login password saja
+// (supaya tidak ada yang terkunci sebelum pengaturan selesai).
+// Kode 6 digit berlaku 5 menit, sekali pakai, tersimpan ter-hash,
+// maksimal 5x percobaan dan kirim ulang dibatasi jeda 60 detik / 3x.
+// Jalan pulih pemilik bila email bermasalah: isi OTP_DISABLED=1 di .env
+// lalu restart aplikasi, login tanpa OTP, perbaiki pengaturan di menu
+// Pengguna → OTP Email Login Admin, hapus baris itu dan restart lagi.
+const otpDisabledByEnv = () => /^(1|true|yes)$/i.test(clean(process.env.OTP_DISABLED));
+const validEmail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean(v));
+const OTP_TTL_MS = 5 * 60000;
+const OTP_RESEND_COOLDOWN_MS = 60000;
+const OTP_MAX_ATTEMPTS = 5;
+const OTP_MAX_RESENDS = 3;
+function otpEmailConfig() {
+  let saved = {};
+  try { saved = JSON.parse(getSetting('otp_email') || '{}') || {}; } catch (_) { saved = {}; }
+  const cfg = {
+    enabled: saved.enabled === true,
+    provider: ['resend', 'brevo', 'smtp'].includes(saved.provider) ? saved.provider : 'resend',
+    fromName: clean(saved.fromName) || 'Aplikasi Perdana Telkomsel',
+    fromEmail: clean(saved.fromEmail),
+    apiKey: clean(saved.apiKey),
+    smtpHost: clean(saved.smtpHost),
+    smtpPort: parseInt(saved.smtpPort, 10) || 587,
+    smtpSecure: saved.smtpSecure === true,
+    smtpUser: clean(saved.smtpUser),
+    smtpPass: String(saved.smtpPass || ''),
+  };
+  const missing = [];
+  if (!validEmail(cfg.fromEmail)) missing.push('email pengirim');
+  if (cfg.provider === 'smtp') {
+    if (!cfg.smtpHost) missing.push('host SMTP');
+    if (!cfg.smtpPort) missing.push('port SMTP');
+  } else if (!cfg.apiKey) {
+    missing.push(cfg.provider === 'brevo' ? 'kunci API Brevo' : 'kunci API Resend');
+  }
+  cfg.missing = missing;
+  cfg.complete = missing.length === 0;
+  cfg.active = cfg.enabled && cfg.complete && !otpDisabledByEnv();
+  cfg.disabledByEnv = otpDisabledByEnv();
+  return cfg;
+}
+function otpConfigFromBody(body) {
+  const current = otpEmailConfig();
+  const b = body || {};
+  const next = {
+    enabled: b.enabled === true,
+    provider: ['resend', 'brevo', 'smtp'].includes(clean(b.provider)) ? clean(b.provider) : current.provider,
+    fromName: clean(b.fromName).slice(0, 80) || 'Aplikasi Perdana Telkomsel',
+    fromEmail: clean(b.fromEmail).slice(0, 160),
+    // Rahasia kosong = pakai yang tersimpan; tidak pernah dikirim balik.
+    apiKey: clean(b.apiKey) || current.apiKey,
+    smtpHost: clean(b.smtpHost).slice(0, 160),
+    smtpPort: parseInt(b.smtpPort, 10) || 587,
+    smtpSecure: b.smtpSecure === true,
+    smtpUser: clean(b.smtpUser).slice(0, 160),
+    smtpPass: String(b.smtpPass || '') || current.smtpPass,
+  };
+  if (b.clearSecrets) { next.apiKey = ''; next.smtpPass = ''; }
+  return next;
+}
+function otpConfigMissing(cfg) {
+  const missing = [];
+  if (!validEmail(cfg.fromEmail)) missing.push('email pengirim');
+  if (cfg.provider === 'smtp') {
+    if (!cfg.smtpHost) missing.push('host SMTP');
+    if (!cfg.smtpPort || cfg.smtpPort < 1 || cfg.smtpPort > 65535) missing.push('port SMTP');
+  } else if (!cfg.apiKey) {
+    missing.push(cfg.provider === 'brevo' ? 'kunci API Brevo' : 'kunci API Resend');
+  }
+  return missing;
+}
+function maskEmail(email) {
+  const [name, domain] = clean(email).split('@');
+  if (!domain) return '';
+  const shown = name.length <= 2 ? name[0] + '***' : name.slice(0, 2) + '***';
+  return shown + '@' + domain;
+}
+function adminsWithoutEmail() {
+  return db.prepare(
+    "SELECT username, name, role, email FROM users WHERE active = 1 AND role IN ('superadmin','admin') ORDER BY role, username"
+  ).all().filter((u) => !validEmail(u.email))
+    .map((u) => ({ username: u.username, name: u.name, role: u.role }));
+}
+async function sendEmailViaApi(cfg, to, subject, text) {
+  let res;
+  if (cfg.provider === 'resend') {
+    res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + cfg.apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        from: `${cfg.fromName} <${cfg.fromEmail}>`, to: [to], subject, text,
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+  } else {
+    res = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: { 'api-key': cfg.apiKey, 'Content-Type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({
+        sender: { email: cfg.fromEmail, name: cfg.fromName },
+        to: [{ email: to }], subject, textContent: text,
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+  }
+  if (!res.ok) {
+    const detail = (await res.text().catch(() => '')).slice(0, 200);
+    throw new Error(`Layanan email menolak kiriman (HTTP ${res.status})${detail ? ': ' + detail : ''}`);
+  }
+}
+// Klien SMTP minimal (tanpa dependensi tambahan): koneksi polos,
+// STARTTLS (port 587), atau TLS langsung (port 465), AUTH LOGIN bila
+// username/password diisi. Cukup untuk Gmail (kata sandi aplikasi) dan
+// penyedia SMTP umum.
+function sendEmailViaSmtp(cfg, to, subject, text) {
+  return new Promise((resolve, reject) => {
+    const timeoutMs = 20000;
+    let socket = null;
+    let buffer = '';
+    let settled = false;
+    const queue = [];
+    let waiter = null;
+    const fail = (e) => {
+      if (settled) return;
+      settled = true;
+      try { if (socket) socket.destroy(); } catch (_) {}
+      reject(e instanceof Error ? e : new Error(String(e)));
+    };
+    const feed = (chunk) => {
+      buffer += chunk.toString('utf8');
+      let idx;
+      while ((idx = buffer.indexOf('\r\n')) >= 0) {
+        const line = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        // Baris lanjutan multi-line SMTP: "250-..." diakhiri "250 ...".
+        if (/^\d{3}-/.test(line)) continue;
+        const m = line.match(/^(\d{3})[ ]?(.*)$/);
+        if (!m) continue;
+        const reply = { code: parseInt(m[1], 10), text: line };
+        if (waiter) { const w = waiter; waiter = null; w(reply); }
+        else queue.push(reply);
+      }
+    };
+    const readReply = () => new Promise((res2, rej2) => {
+      if (queue.length) return res2(queue.shift());
+      const timer = setTimeout(() => rej2(new Error('SMTP tidak membalas (timeout).')), timeoutMs);
+      waiter = (reply) => { clearTimeout(timer); res2(reply); };
+    });
+    const expect = async (codes, label) => {
+      const reply = await readReply();
+      if (!codes.includes(reply.code)) {
+        throw new Error(`SMTP menolak ${label}: ${reply.text.slice(0, 200)}`);
+      }
+      return reply;
+    };
+    const send = (line) => socket.write(line + '\r\n');
+    const attach = (sock) => {
+      socket = sock;
+      sock.setTimeout(timeoutMs, () => fail(new Error('Koneksi SMTP timeout.')));
+      sock.on('data', feed);
+      sock.on('error', fail);
+    };
+    const run = async () => {
+      const host = cfg.smtpHost;
+      const port = cfg.smtpPort;
+      const ehloName = 'aplikasi-perdana.local';
+      if (cfg.smtpSecure || port === 465) {
+        attach(tls.connect({ host, port, servername: host }));
+        await new Promise((res2, rej2) => {
+          socket.once('secureConnect', res2);
+          socket.once('error', rej2);
+        });
+      } else {
+        attach(net.connect({ host, port }));
+        await new Promise((res2, rej2) => {
+          socket.once('connect', res2);
+          socket.once('error', rej2);
+        });
+      }
+      await expect([220], 'sambungan awal');
+      send('EHLO ' + ehloName);
+      await expect([250], 'EHLO');
+      if (!cfg.smtpSecure && port !== 465 && cfg.smtpStartTls !== false && port === 587) {
+        send('STARTTLS');
+        await expect([220], 'STARTTLS');
+        const plain = socket;
+        plain.removeAllListeners('data');
+        plain.removeAllListeners('error');
+        buffer = '';
+        queue.length = 0;
+        const secure = tls.connect({ socket: plain, servername: host });
+        attach(secure);
+        await new Promise((res2, rej2) => {
+          secure.once('secureConnect', res2);
+          secure.once('error', rej2);
+        });
+        send('EHLO ' + ehloName);
+        await expect([250], 'EHLO setelah STARTTLS');
+      }
+      if (cfg.smtpUser) {
+        send('AUTH LOGIN');
+        await expect([334], 'AUTH LOGIN');
+        send(Buffer.from(cfg.smtpUser, 'utf8').toString('base64'));
+        await expect([334], 'username SMTP');
+        send(Buffer.from(cfg.smtpPass || '', 'utf8').toString('base64'));
+        await expect([235], 'password SMTP');
+      }
+      send(`MAIL FROM:<${cfg.fromEmail}>`);
+      await expect([250], 'MAIL FROM');
+      send(`RCPT TO:<${to}>`);
+      await expect([250, 251], 'RCPT TO');
+      send('DATA');
+      await expect([354], 'DATA');
+      const headers = [
+        `From: ${cfg.fromName} <${cfg.fromEmail}>`,
+        `To: <${to}>`,
+        `Subject: ${subject}`,
+        'MIME-Version: 1.0',
+        'Content-Type: text/plain; charset=utf-8',
+        '',
+      ].join('\r\n');
+      const bodyText = String(text).replace(/\r?\n/g, '\r\n').replace(/^\./gm, '..');
+      socket.write(headers + '\r\n' + bodyText + '\r\n.\r\n');
+      await expect([250], 'isi email');
+      try { send('QUIT'); } catch (_) {}
+      settled = true;
+      try { socket.end(); } catch (_) {}
+      resolve();
+    };
+    run().catch(fail);
+  });
+}
+async function sendOtpEmail(cfg, to, subject, text) {
+  if (cfg.provider === 'smtp') return sendEmailViaSmtp(cfg, to, subject, text);
+  return sendEmailViaApi(cfg, to, subject, text);
+}
+function otpCodeHash(challengeId, userId, code) {
+  return crypto.createHmac('sha256', SESSION_SECRET)
+    .update(`otp:${challengeId}:${userId}:${code}`).digest('hex');
+}
+function otpRequiredFor(user, cfg) {
+  return cfg.active && (user.role === 'superadmin' || user.role === 'admin') && validEmail(user.email);
+}
+async function issueOtpChallenge(user, cfg) {
+  const now = nowMs();
+  db.prepare('DELETE FROM login_otps WHERE expires_at <= ?').run(now);
+  const existing = db.prepare(
+    'SELECT * FROM login_otps WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC LIMIT 1'
+  ).get(user.id, now);
+  // Login ulang dalam jeda kirim: pakai tantangan yang sama, jangan
+  // membanjiri email dengan kode baru.
+  if (existing && now - existing.last_sent_at < OTP_RESEND_COOLDOWN_MS) {
+    return {
+      challengeId: existing.id, emailMasked: maskEmail(user.email),
+      expiresInSeconds: Math.max(1, Math.ceil((existing.expires_at - now) / 1000)),
+      resendAfterSeconds: Math.ceil((OTP_RESEND_COOLDOWN_MS - (now - existing.last_sent_at)) / 1000),
+      alreadySent: true,
+    };
+  }
+  db.prepare('DELETE FROM login_otps WHERE user_id = ?').run(user.id);
+  const challengeId = crypto.randomBytes(24).toString('hex');
+  const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  db.prepare('INSERT INTO login_otps(id,user_id,code_hash,attempts,resend_count,expires_at,last_sent_at,created_at) VALUES(?,?,?,0,0,?,?,?)')
+    .run(challengeId, user.id, otpCodeHash(challengeId, user.id, code), now + OTP_TTL_MS, now, now);
+  try {
+    await sendOtpEmail(cfg, clean(user.email),
+      'Kode OTP login Aplikasi Perdana Telkomsel',
+      `Kode OTP login Anda: ${code}\n\nKode berlaku 5 menit dan hanya bisa dipakai sekali. ` +
+      'Jangan berikan kode ini kepada siapa pun. Bila Anda tidak sedang login, abaikan email ini dan ganti password Anda.');
+  } catch (e) {
+    db.prepare('DELETE FROM login_otps WHERE id = ?').run(challengeId);
+    throw e;
+  }
+  return {
+    challengeId, emailMasked: maskEmail(user.email),
+    expiresInSeconds: OTP_TTL_MS / 1000, resendAfterSeconds: OTP_RESEND_COOLDOWN_MS / 1000,
+    alreadySent: false,
+  };
+}
+
 // ---------- Kop & format cetakan (print penjualan SF) ----------
 // Kop bawaan PT Cahaya Gemilang Cellular; admin utama bisa mengubah nama
 // perusahaan, alamat, telepon, teks kop tambahan, dan catatan kaki di menu
@@ -574,10 +882,12 @@ app.get('/api/bootstrap', (req, res) => {
 app.post('/api/setup-admin', (req, res) => {
   if (db.prepare('SELECT COUNT(*) c FROM users').get().c > 0) return err(res, 400, 'Akun admin pertama sudah dibuat. Silakan masuk.');
   const username = clean(req.body.username), name = clean(req.body.name) || username, password = String(req.body.password || '');
+  const email = clean(req.body.email);
   if (!username || password.length < 8) return err(res, 400, 'Username wajib diisi dan password minimal 8 karakter.');
+  if (email && !validEmail(email)) return err(res, 400, 'Format email tidak benar.');
   const salt = crypto.randomBytes(16).toString('hex');
-  const info = db.prepare('INSERT INTO users(username,name,pass_hash,salt,role) VALUES(?,?,?,?,?)')
-    .run(username, name, hashPassword(password, salt), salt, 'superadmin');
+  const info = db.prepare('INSERT INTO users(username,name,pass_hash,salt,role,email) VALUES(?,?,?,?,?,?)')
+    .run(username, name, hashPassword(password, salt), salt, 'superadmin', email);
   const token = startSession(res, Number(info.lastInsertRowid));
   res.json({ ok: true, token, user: publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(Number(info.lastInsertRowid))) });
 });
@@ -609,8 +919,90 @@ app.post('/api/login', async (req, res) => {
     return err(res, 401, 'Username atau password salah.');
   }
   db.prepare('UPDATE users SET failed_attempts = 0, locked_until = 0 WHERE id = ?').run(user.id);
+  // OTP email khusus Super Admin/Admin setelah password benar. Selama
+  // pengirim belum lengkap/aktif atau admin belum punya email, login
+  // password saja. SF/Kasir/Admin Gudang tidak pernah kena OTP.
+  const otpCfg = otpEmailConfig();
+  if (otpRequiredFor(user, otpCfg)) {
+    try {
+      const challenge = await issueOtpChallenge(user, otpCfg);
+      return res.json({ ok: true, otpRequired: true, ...challenge,
+        message: challenge.alreadySent
+          ? `Kode OTP sudah dikirim ke ${challenge.emailMasked}. Periksa email Anda.`
+          : `Kode OTP dikirim ke ${challenge.emailMasked}.` });
+    } catch (e) {
+      return err(res, 503, 'Kode OTP gagal dikirim ke email Anda: ' + e.message +
+        ' Coba lagi; bila tetap gagal, pemilik server dapat menonaktifkan sementara lewat OTP_DISABLED=1 di .env.');
+    }
+  }
   const token = startSession(res, user.id);
   res.json({ ok: true, token, user: publicUser(user) });
+});
+app.post('/api/login/otp', (req, res) => {
+  const challengeId = clean(req.body.challengeId);
+  const code = clean(req.body.code);
+  if (!challengeId || !/^\d{6}$/.test(code)) return err(res, 400, 'Masukkan kode OTP 6 digit dari email.');
+  const row = db.prepare('SELECT * FROM login_otps WHERE id = ?').get(challengeId);
+  if (!row) return err(res, 400, 'Kode OTP tidak berlaku lagi. Masuk ulang dengan username dan password.');
+  if (row.expires_at <= nowMs()) {
+    db.prepare('DELETE FROM login_otps WHERE id = ?').run(challengeId);
+    return err(res, 400, 'Kode OTP sudah kedaluwarsa (berlaku 5 menit). Masuk ulang untuk menerima kode baru.');
+  }
+  if (row.attempts >= OTP_MAX_ATTEMPTS) {
+    db.prepare('DELETE FROM login_otps WHERE id = ?').run(challengeId);
+    return err(res, 429, 'Terlalu banyak kode salah. Masuk ulang dengan username dan password.');
+  }
+  const expected = Buffer.from(row.code_hash, 'hex');
+  const given = Buffer.from(otpCodeHash(challengeId, row.user_id, code), 'hex');
+  if (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) {
+    const attempts = row.attempts + 1;
+    if (attempts >= OTP_MAX_ATTEMPTS) db.prepare('DELETE FROM login_otps WHERE id = ?').run(challengeId);
+    else db.prepare('UPDATE login_otps SET attempts = ? WHERE id = ?').run(attempts, challengeId);
+    return err(res, 401, attempts >= OTP_MAX_ATTEMPTS
+      ? 'Kode OTP salah dan batas percobaan habis. Masuk ulang dengan username dan password.'
+      : `Kode OTP salah. Sisa percobaan ${OTP_MAX_ATTEMPTS - attempts}x.`);
+  }
+  const user = db.prepare('SELECT * FROM users WHERE id = ? AND active = 1').get(row.user_id);
+  // Sekali pakai: tantangan dihapus sebelum sesi dibuat.
+  db.prepare('DELETE FROM login_otps WHERE id = ?').run(challengeId);
+  if (!user) return err(res, 401, 'Akun tidak aktif. Hubungi admin utama.');
+  const token = startSession(res, user.id);
+  res.json({ ok: true, token, user: publicUser(user) });
+});
+app.post('/api/login/otp/resend', async (req, res) => {
+  const challengeId = clean(req.body.challengeId);
+  const row = challengeId ? db.prepare('SELECT * FROM login_otps WHERE id = ?').get(challengeId) : null;
+  if (!row) return err(res, 400, 'Kode OTP tidak berlaku lagi. Masuk ulang dengan username dan password.');
+  const now = nowMs();
+  if (row.expires_at <= now) {
+    db.prepare('DELETE FROM login_otps WHERE id = ?').run(challengeId);
+    return err(res, 400, 'Kode OTP sudah kedaluwarsa (berlaku 5 menit). Masuk ulang untuk menerima kode baru.');
+  }
+  const waitMs = OTP_RESEND_COOLDOWN_MS - (now - row.last_sent_at);
+  if (waitMs > 0) return err(res, 429, `Tunggu ${Math.ceil(waitMs / 1000)} detik sebelum meminta kode baru.`);
+  if (row.resend_count >= OTP_MAX_RESENDS) {
+    return err(res, 429, 'Batas kirim ulang kode OTP habis. Masuk ulang dengan username dan password.');
+  }
+  const user = db.prepare('SELECT * FROM users WHERE id = ? AND active = 1').get(row.user_id);
+  const cfg = otpEmailConfig();
+  if (!user || !otpRequiredFor(user, cfg)) {
+    return err(res, 400, 'OTP email tidak lagi aktif untuk akun ini. Masuk ulang dengan username dan password.');
+  }
+  const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  try {
+    await sendOtpEmail(cfg, clean(user.email),
+      'Kode OTP login Aplikasi Perdana Telkomsel',
+      `Kode OTP login Anda: ${code}\n\nKode berlaku 5 menit dan hanya bisa dipakai sekali. ` +
+      'Jangan berikan kode ini kepada siapa pun. Bila Anda tidak sedang login, abaikan email ini dan ganti password Anda.');
+  } catch (e) {
+    return err(res, 503, 'Kode OTP gagal dikirim ulang: ' + e.message);
+  }
+  // Kode baru menggantikan kode lama; masa berlaku diperpanjang 5 menit.
+  db.prepare('UPDATE login_otps SET code_hash = ?, attempts = 0, resend_count = resend_count + 1, expires_at = ?, last_sent_at = ? WHERE id = ?')
+    .run(otpCodeHash(challengeId, user.id, code), now + OTP_TTL_MS, now, challengeId);
+  res.json({ ok: true, emailMasked: maskEmail(user.email),
+    expiresInSeconds: OTP_TTL_MS / 1000, resendAfterSeconds: OTP_RESEND_COOLDOWN_MS / 1000,
+    message: `Kode OTP baru dikirim ke ${maskEmail(user.email)}.` });
 });
 app.post('/api/logout', (req, res) => {
   const auth = req.headers.authorization || '';
@@ -669,6 +1061,50 @@ app.post('/api/turnstile', requireRole('superadmin'), async (req, res) => {
   setSetting('turnstile_site_key', siteKey);
   setSetting('turnstile_secret_key', secretKey);
   res.json({ ok: true, enabled: true, warning, message: 'Captcha Cloudflare aktif di form login. Coba keluar lalu masuk lagi untuk memastikan.' });
+});
+// Pengaturan OTP email login Admin (Super Admin). Kunci API/password SMTP
+// tidak pernah dikirim kembali ke browser; hanya status tersimpan/tidak.
+function otpSettingsResponse() {
+  const cfg = otpEmailConfig();
+  return {
+    ok: true, enabled: cfg.enabled, active: cfg.active, complete: cfg.complete,
+    missing: cfg.missing, disabledByEnv: cfg.disabledByEnv,
+    provider: cfg.provider, fromName: cfg.fromName, fromEmail: cfg.fromEmail,
+    hasApiKey: !!cfg.apiKey, smtpHost: cfg.smtpHost, smtpPort: cfg.smtpPort,
+    smtpSecure: cfg.smtpSecure, smtpUser: cfg.smtpUser, hasSmtpPass: !!cfg.smtpPass,
+    adminsWithoutEmail: adminsWithoutEmail(),
+  };
+}
+app.get('/api/otp-email', requireRole('superadmin'), (req, res) => {
+  res.json(otpSettingsResponse());
+});
+app.post('/api/otp-email', requireRole('superadmin'), (req, res) => {
+  const next = otpConfigFromBody(req.body);
+  const missing = otpConfigMissing(next);
+  if (next.enabled && missing.length) {
+    return err(res, 400, 'OTP belum bisa diaktifkan, lengkapi dulu: ' + missing.join(', ') + '.');
+  }
+  setSetting('otp_email', JSON.stringify(next));
+  const out = otpSettingsResponse();
+  out.message = out.active
+    ? 'OTP email aktif untuk Super Admin dan Admin yang punya email. Coba keluar lalu masuk lagi untuk memastikan.'
+    : 'Pengaturan OTP email tersimpan. Selama belum aktif/lengkap, login admin cukup password.';
+  res.json(out);
+});
+app.post('/api/otp-email/test', requireRole('superadmin'), async (req, res) => {
+  const cfg = otpConfigFromBody(req.body);
+  const missing = otpConfigMissing(cfg);
+  if (missing.length) return err(res, 400, 'Pengirim email belum lengkap: ' + missing.join(', ') + '.');
+  const to = clean(req.body.testEmail) || clean(req.user.email);
+  if (!validEmail(to)) return err(res, 400, 'Isi email tujuan tes yang benar (atau isi email akun Anda di daftar user).');
+  try {
+    await sendOtpEmail(cfg, to, 'Email tes OTP Aplikasi Perdana Telkomsel',
+      'Email tes ini membuktikan pengirim OTP Aplikasi Perdana Telkomsel bekerja. ' +
+      'Tidak ada kode di email ini; kode OTP hanya dikirim saat Super Admin/Admin login.');
+  } catch (e) {
+    return err(res, 503, 'Email tes gagal dikirim: ' + e.message);
+  }
+  res.json({ ok: true, message: `Email tes terkirim ke ${to}. Periksa kotak masuk (termasuk folder spam).` });
 });
 // Backup database harian (admin): lihat daftar, buat/perbarui backup hari
 // ini, dan unduh file backup. File backup berisi seluruh data aplikasi,
@@ -788,9 +1224,11 @@ app.post('/api/users', requireRole('superadmin'), (req, res) => {
   const id = b.id ? Number(b.id) : null;
   const username = clean(b.username), name = clean(b.name) || username, role = clean(b.role);
   const sfMemberId = b.sfMemberId ? Number(b.sfMemberId) : null;
+  const email = clean(b.email);
   let regency = clean(b.regency);
   const active = b.active === false ? 0 : 1;
   if (!username || !['superadmin', 'admin', 'gudang', 'kasir', 'sf'].includes(role)) return err(res, 400, 'Username dan role wajib benar.');
+  if (email && !validEmail(email)) return err(res, 400, 'Format email tidak benar.');
   if (role === 'sf' && !sfMemberId) return err(res, 400, 'Role SF wajib dikaitkan ke anggota SF.');
   if (role === 'kasir' || role === 'gudang') {
     const label = role === 'kasir' ? 'kasir' : 'Admin Gudang';
@@ -824,8 +1262,8 @@ app.post('/api/users', requireRole('superadmin'), (req, res) => {
   const dup = db.prepare('SELECT id FROM users WHERE lower(username) = lower(?) AND id IS NOT ?').get(username, id);
   if (dup) return err(res, 400, 'Username sudah dipakai.');
   if (id) {
-    db.prepare('UPDATE users SET username=?, name=?, role=?, sf_member_id=?, regency=?, active=? WHERE id=?')
-      .run(username, name, role, role === 'sf' ? sfMemberId : null, (role === 'kasir' || role === 'gudang') ? regency : '', active, id);
+    db.prepare('UPDATE users SET username=?, name=?, role=?, sf_member_id=?, regency=?, email=?, active=? WHERE id=?')
+      .run(username, name, role, role === 'sf' ? sfMemberId : null, (role === 'kasir' || role === 'gudang') ? regency : '', email, active, id);
     if (b.password) {
       if (String(b.password).length < 8) return err(res, 400, 'Password minimal 8 karakter.');
       const salt = crypto.randomBytes(16).toString('hex');
@@ -837,9 +1275,9 @@ app.post('/api/users', requireRole('superadmin'), (req, res) => {
   }
   if (!b.password || String(b.password).length < 8) return err(res, 400, 'Password minimal 8 karakter.');
   const salt = crypto.randomBytes(16).toString('hex');
-  const info = db.prepare('INSERT INTO users(username,name,pass_hash,salt,role,sf_member_id,regency,active) VALUES(?,?,?,?,?,?,?,?)')
+  const info = db.prepare('INSERT INTO users(username,name,pass_hash,salt,role,sf_member_id,regency,email,active) VALUES(?,?,?,?,?,?,?,?,?)')
     .run(username, name, hashPassword(String(b.password), salt), salt, role,
-      role === 'sf' ? sfMemberId : null, (role === 'kasir' || role === 'gudang') ? regency : '', active);
+      role === 'sf' ? sfMemberId : null, (role === 'kasir' || role === 'gudang') ? regency : '', email, active);
   res.json({ ok: true, id: Number(info.lastInsertRowid) });
 });
 app.delete('/api/users/:id', requireRole('superadmin'), (req, res) => {
@@ -851,6 +1289,7 @@ app.delete('/api/users/:id', requireRole('superadmin'), (req, res) => {
     return err(res, 400, 'Ini satu-satunya Super Admin — tidak bisa dihapus.');
   }
   db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+  db.prepare('DELETE FROM login_otps WHERE user_id = ?').run(id);
   db.prepare('DELETE FROM users WHERE id = ?').run(id);
   res.json({ ok: true });
 });

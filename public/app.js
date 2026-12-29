@@ -629,6 +629,7 @@ function viewSetup() {
   $app.innerHTML = authCardHtml('BUAT SUPER ADMIN', 'Aplikasi Perdana & Voucher', `
       <label>Nama</label><input id="f-name" autocomplete="name" placeholder="Nama admin">
       <label>Username</label><input id="f-username" autocomplete="username" placeholder="admin">
+      <label>Email (untuk OTP login admin, opsional)</label><input id="f-email" type="email" autocomplete="email" placeholder="nama@email.com">
       <label>Password (minimal 8 karakter)</label><input id="f-password" type="password" autocomplete="new-password">
       <button class="primary auth-btn" id="btn-setup">BUAT AKUN ADMIN</button>
       <p class="auth-foot">Buat akun Super Admin pertama untuk mulai memakai aplikasi. Super Admin membuka semua menu termasuk Pengguna.</p>`);
@@ -639,6 +640,7 @@ function viewSetup() {
       const data = await api('/api/setup-admin', { method: 'POST', body: {
         name: document.getElementById('f-name').value,
         username: document.getElementById('f-username').value,
+        email: document.getElementById('f-email').value,
         password: document.getElementById('f-password').value,
       } });
       token = data.token; localStorage.setItem('token', token); state.user = data.user;
@@ -695,6 +697,7 @@ function viewLogin() {
         username: document.getElementById('f-username').value,
         password: document.getElementById('f-password').value,
       } });
+      if (data.otpRequired) return viewOtp(data);
       token = data.token; localStorage.setItem('token', token); state.user = data.user;
       go((TABS[data.user.role] || [['login']])[0][0]);
     } catch (e) {
@@ -706,6 +709,68 @@ function viewLogin() {
   };
   document.getElementById('btn-do-login').addEventListener('click', submit);
   document.getElementById('f-password').addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+}
+
+// OTP email setelah password (khusus Super Admin/Admin): kode 6 digit
+// berlaku 5 menit, sekali pakai. Kirim ulang dibatasi jeda dari server.
+function viewOtp(challenge) {
+  $tabbar.hidden = true;
+  let wait = challenge.resendAfterSeconds || 60;
+  $app.innerHTML = authCardHtml('KODE OTP', 'Verifikasi login admin', `
+      <p class="small muted">Password benar. Kode OTP 6 digit sudah dikirim ke
+      <b>${esc(challenge.emailMasked || 'email Anda')}</b> dan berlaku 5 menit.
+      Periksa kotak masuk (termasuk folder spam).</p>
+      <label>Kode OTP</label>
+      <input id="f-otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6"
+        placeholder="6 digit kode" style="font-size:22px;letter-spacing:6px;text-align:center">
+      <button class="primary auth-btn" id="btn-otp-verify">VERIFIKASI &amp; MASUK</button>
+      <div class="row" style="margin-top:10px">
+        <button class="ghost" id="btn-otp-resend" disabled>Kirim ulang kode</button>
+        <button class="ghost shrink" id="btn-otp-back">Kembali</button>
+      </div>
+      <p class="auth-foot" id="otp-note"></p>`);
+  bindThemeToggle();
+  bindInstallButtons();
+  const note = document.getElementById('otp-note');
+  const resendBtn = document.getElementById('btn-otp-resend');
+  const tick = () => {
+    if (!document.getElementById('btn-otp-resend')) return;
+    if (wait > 0) {
+      resendBtn.disabled = true;
+      resendBtn.textContent = `Kirim ulang kode (${wait} dtk)`;
+      wait -= 1;
+      setTimeout(tick, 1000);
+    } else {
+      resendBtn.disabled = false;
+      resendBtn.textContent = 'Kirim ulang kode';
+    }
+  };
+  tick();
+  const verify = async () => {
+    try {
+      const data = await api('/api/login/otp', { method: 'POST', body: {
+        challengeId: challenge.challengeId,
+        code: document.getElementById('f-otp').value.trim(),
+      } });
+      token = data.token; localStorage.setItem('token', token); state.user = data.user;
+      go((TABS[data.user.role] || [['login']])[0][0]);
+    } catch (e) { toast(e.message, true); if (note) note.textContent = e.message; }
+  };
+  document.getElementById('btn-otp-verify').addEventListener('click', verify);
+  document.getElementById('f-otp').addEventListener('keydown', (e) => { if (e.key === 'Enter') verify(); });
+  document.getElementById('f-otp').focus();
+  resendBtn.addEventListener('click', async () => {
+    try {
+      const data = await api('/api/login/otp/resend', { method: 'POST', body: {
+        challengeId: challenge.challengeId,
+      } });
+      toast(data.message || 'Kode OTP baru dikirim.');
+      if (note) note.textContent = data.message || '';
+      wait = data.resendAfterSeconds || 60;
+      tick();
+    } catch (e) { toast(e.message, true); if (note) note.textContent = e.message; }
+  });
+  document.getElementById('btn-otp-back').addEventListener('click', () => go('login'));
 }
 
 // ---------- Beranda (admin) ----------
@@ -1835,6 +1900,7 @@ async function viewStok() {
 async function viewPengguna() {
   const data = await api('/api/users');
   const ts = await api('/api/turnstile').catch(() => null);
+  const otp = await api('/api/otp-email').catch(() => null);
   const bk = await api('/api/backups').catch(() => null);
   const rst = await api('/api/reset-test-data').catch(() => null);
   const ps = await fetchPrintSettings(true).catch(() => ({
@@ -1854,7 +1920,7 @@ async function viewPengguna() {
       ${data.users.map((u) => `<div class="list-item stack-mobile user-row"><div class="grow">
         <b>${esc(u.name || u.username)}</b><br><span class="badge ${(u.role === 'admin' || u.role === 'superadmin') ? 'red' : u.role === 'gudang' ? 'amber' : u.role === 'kasir' ? 'blue' : 'green'}">${esc(ROLE_LABEL[u.role] || u.role)}</span>
         ${u.active ? '' : '<span class="badge amber">Nonaktif</span>'}<br>
-        <span class="small muted">@${esc(u.username)}${u.sfName ? ' · SF ' + esc(u.sfName) : ''}${u.regency ? ' · Kabupaten ' + esc(u.regency) : ''}${(u.role === 'kasir' || u.role === 'gudang') && !u.regency ? ' · <span class="warn">kabupaten belum diatur</span>' : ''}</span>
+        <span class="small muted">@${esc(u.username)}${u.email ? ' · ' + esc(u.email) : ''}${u.sfName ? ' · SF ' + esc(u.sfName) : ''}${u.regency ? ' · Kabupaten ' + esc(u.regency) : ''}${(u.role === 'kasir' || u.role === 'gudang') && !u.regency ? ' · <span class="warn">kabupaten belum diatur</span>' : ''}${(u.role === 'admin' || u.role === 'superadmin') && !u.email ? ' · <span class="warn">email belum diisi (OTP tidak berlaku)</span>' : ''}</span>
       </div>
       <div class="list-actions"><button class="ghost small" data-user-edit="${u.id}">Ubah</button>
       <button class="danger small" data-user-del="${u.id}">Hapus</button></div></div>`).join('')}
@@ -1919,6 +1985,51 @@ async function viewPengguna() {
       <input id="rst-confirm" autocomplete="off" placeholder="RESET">
       <button class="danger" id="rst-run" style="margin-top:12px">Reset data tes sekarang</button>
       <p class="small muted" id="rst-result"></p>
+    </div>
+
+    <h2>OTP Email Login Admin</h2>
+    <div class="card">
+      <p class="small muted">Setelah password benar, <b>Super Admin dan Admin</b> menerima kode OTP
+      6 digit lewat email (berlaku 5 menit, sekali pakai). SF, Kasir, dan Admin Gudang cukup password.
+      Selama pengirim belum lengkap/aktif atau admin belum punya email, login admin tetap password saja.
+      Isi email tiap admin lewat tombol Ubah pada daftar user di atas.</p>
+      ${otp && otp.disabledByEnv ? '<p class="small warn">OTP sedang dinonaktifkan lewat OTP_DISABLED=1 di .env server (jalan pulih pemilik).</p>' : ''}
+      <p class="small">Status: ${otp && otp.active ? '<span class="badge green">Aktif untuk Super Admin &amp; Admin ber-email</span>'
+        : otp && otp.enabled && otp.complete ? '<span class="badge amber">Lengkap tapi nonaktif</span>'
+        : '<span class="badge amber">Belum aktif</span>'}
+      ${otp && otp.missing && otp.missing.length ? `<span class="small muted">Belum lengkap: ${esc(otp.missing.join(', '))}.</span>` : ''}</p>
+      ${otp && otp.adminsWithoutEmail && otp.adminsWithoutEmail.length
+        ? `<p class="small warn">Peringatan: admin berikut belum punya email, jadi loginnya tanpa OTP: ${otp.adminsWithoutEmail.map((u) => esc(u.name || u.username) + ' (@' + esc(u.username) + ')').join(', ')}.</p>` : ''}
+      <label><input type="checkbox" id="otp-enabled" ${otp && otp.enabled ? 'checked' : ''} style="width:auto">
+      Aktifkan OTP email untuk Super Admin &amp; Admin</label>
+      <label>Pengirim email</label><select id="otp-provider">
+        <option value="resend" ${otp && otp.provider === 'resend' ? 'selected' : ''}>Resend (kunci API)</option>
+        <option value="brevo" ${otp && otp.provider === 'brevo' ? 'selected' : ''}>Brevo (kunci API)</option>
+        <option value="smtp" ${otp && otp.provider === 'smtp' ? 'selected' : ''}>SMTP (mis. Gmail kata sandi aplikasi)</option>
+      </select>
+      <label>Nama pengirim</label><input id="otp-from-name" value="${esc(otp ? otp.fromName : '')}" maxlength="80">
+      <label>Email pengirim</label><input id="otp-from-email" type="email" value="${esc(otp ? otp.fromEmail : '')}" placeholder="mis. otp@domainanda.com">
+      <div id="otp-api-wrap">
+        <label>Kunci API ${otp && otp.hasApiKey ? '(sudah tersimpan — kosongkan bila tidak diganti)' : ''}</label>
+        <input id="otp-api-key" type="password" autocomplete="new-password" placeholder="${otp && otp.hasApiKey ? '••••••••' : 're_... / xkeysib-...'}">
+      </div>
+      <div id="otp-smtp-wrap">
+        <label>Host SMTP</label><input id="otp-smtp-host" value="${esc(otp ? otp.smtpHost : '')}" placeholder="mis. smtp.gmail.com">
+        <label>Port SMTP</label><input id="otp-smtp-port" inputmode="numeric" value="${otp ? otp.smtpPort : 587}">
+        <label><input type="checkbox" id="otp-smtp-secure" ${otp && otp.smtpSecure ? 'checked' : ''} style="width:auto">
+        TLS langsung (port 465). Port 587 memakai STARTTLS otomatis.</label>
+        <label>Username SMTP</label><input id="otp-smtp-user" value="${esc(otp ? otp.smtpUser : '')}" autocomplete="off" placeholder="mis. email Gmail Anda">
+        <label>Password SMTP / kata sandi aplikasi ${otp && otp.hasSmtpPass ? '(sudah tersimpan — kosongkan bila tidak diganti)' : ''}</label>
+        <input id="otp-smtp-pass" type="password" autocomplete="new-password" placeholder="${otp && otp.hasSmtpPass ? '••••••••' : ''}">
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button class="primary shrink" id="otp-save">Simpan pengaturan OTP</button>
+      </div>
+      <label>Email tujuan tes</label><input id="otp-test-email" type="email" placeholder="kosongkan = email akun Anda">
+      <button class="ghost" id="otp-test">Kirim email tes</button>
+      <p class="small muted">Uji dulu dengan email tes, lalu coba keluar dan masuk lagi.
+      Bila terkunci karena email bermasalah, pemilik server isi <b>OTP_DISABLED=1</b> di file .env
+      lalu restart aplikasi, login tanpa OTP, perbaiki pengaturan di sini, hapus baris itu dan restart lagi.</p>
     </div>
     <h2>Captcha Cloudflare (Turnstile)</h2>
     <div class="card">
@@ -2010,6 +2121,42 @@ async function viewPengguna() {
       if (el) el.textContent = msg;
     } catch (e) { toast(e.message, true); }
   });
+  const otpValues = () => ({
+    enabled: document.getElementById('otp-enabled').checked,
+    provider: document.getElementById('otp-provider').value,
+    fromName: document.getElementById('otp-from-name').value,
+    fromEmail: document.getElementById('otp-from-email').value,
+    apiKey: document.getElementById('otp-api-key').value,
+    smtpHost: document.getElementById('otp-smtp-host').value,
+    smtpPort: document.getElementById('otp-smtp-port').value,
+    smtpSecure: document.getElementById('otp-smtp-secure').checked,
+    smtpUser: document.getElementById('otp-smtp-user').value,
+    smtpPass: document.getElementById('otp-smtp-pass').value,
+  });
+  const otpSyncProvider = () => {
+    const provider = document.getElementById('otp-provider')?.value;
+    const apiWrap = document.getElementById('otp-api-wrap');
+    const smtpWrap = document.getElementById('otp-smtp-wrap');
+    if (apiWrap) apiWrap.style.display = provider === 'smtp' ? 'none' : '';
+    if (smtpWrap) smtpWrap.style.display = provider === 'smtp' ? '' : 'none';
+  };
+  document.getElementById('otp-provider')?.addEventListener('change', otpSyncProvider);
+  otpSyncProvider();
+  document.getElementById('otp-save')?.addEventListener('click', async () => {
+    try {
+      const r = await api('/api/otp-email', { method: 'POST', body: otpValues() });
+      toast(r.message || 'Pengaturan OTP email tersimpan.');
+      viewPengguna();
+    } catch (e) { toast(e.message, true); }
+  });
+  document.getElementById('otp-test')?.addEventListener('click', async () => {
+    try {
+      const r = await api('/api/otp-email/test', { method: 'POST', body: {
+        ...otpValues(), testEmail: document.getElementById('otp-test-email').value,
+      } });
+      toast(r.message || 'Email tes terkirim.');
+    } catch (e) { toast(e.message, true); }
+  });
   document.getElementById('ts-save')?.addEventListener('click', async () => {
     try {
       const r = await api('/api/turnstile', { method: 'POST', body: {
@@ -2032,6 +2179,8 @@ async function viewPengguna() {
     const box = modal(`<h3 style="margin-top:0">${u.id ? 'Ubah' : 'Tambah'} user</h3>
       <label>Nama</label><input id="u-name" value="${esc(u.name || '')}">
       <label>Username</label><input id="u-username" value="${esc(u.username || '')}" autocomplete="off">
+      <label>Email (wajib untuk Super Admin/Admin bila OTP aktif)</label>
+      <input id="u-email" type="email" value="${esc(u.email || '')}" autocomplete="off" placeholder="nama@email.com">
       <label>Password ${u.id ? '(kosongkan bila tidak diganti)' : '(minimal 8 karakter)'}</label>
       <input id="u-password" type="password" autocomplete="new-password">
       <label>Role</label><select id="u-role">
@@ -2082,6 +2231,7 @@ async function viewPengguna() {
       try {
         await api('/api/users', { method: 'POST', body: {
           id: u.id || null, name: box.querySelector('#u-name').value, username: box.querySelector('#u-username').value,
+          email: box.querySelector('#u-email').value,
           password: box.querySelector('#u-password').value, role: box.querySelector('#u-role').value,
           sfMemberId: box.querySelector('#u-sf').value || null, regency: box.querySelector('#u-reg').value,
           active: box.querySelector('#u-active').checked,
