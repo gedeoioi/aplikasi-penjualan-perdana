@@ -174,7 +174,7 @@ CREATE TABLE IF NOT EXISTS stock_moves (
   }
 }
 
-// Migrasi: email per user untuk OTP login Super Admin/Admin.
+// Migrasi: email per user untuk OTP login.
 {
   const cols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
   if (!cols.includes('email')) {
@@ -538,9 +538,9 @@ async function turnstileSiteverify(secretKey, token, remoteIp) {
 }
 
 
-// ---------- OTP email login Admin ----------
-// OTP hanya untuk Super Admin dan Admin, setelah password benar.
-// SF/Kasir/Admin Gudang cukup password. Selama pengirim email belum
+// ---------- OTP email login ----------
+// OTP untuk Super Admin, Admin, Admin Gudang, dan Kasir, setelah
+// password benar. SF cukup password. Selama pengirim email belum
 // lengkap/aktif, atau admin belum punya email, login password saja
 // (supaya tidak ada yang terkunci sebelum pengaturan selesai).
 // Kode 6 digit berlaku 5 menit, sekali pakai, tersimpan ter-hash,
@@ -621,7 +621,7 @@ function maskEmail(email) {
 }
 function adminsWithoutEmail() {
   return db.prepare(
-    "SELECT username, name, role, email FROM users WHERE active = 1 AND role IN ('superadmin','admin') ORDER BY role, username"
+    "SELECT username, name, role, email FROM users WHERE active = 1 AND role IN ('superadmin','admin','gudang','kasir') ORDER BY role, username"
   ).all().filter((u) => !validEmail(u.email))
     .map((u) => ({ username: u.username, name: u.name, role: u.role }));
 }
@@ -783,7 +783,7 @@ function otpCodeHash(challengeId, userId, code) {
     .update(`otp:${challengeId}:${userId}:${code}`).digest('hex');
 }
 function otpRequiredFor(user, cfg) {
-  return cfg.active && (user.role === 'superadmin' || user.role === 'admin') && validEmail(user.email);
+  return cfg.active && ['superadmin','admin','gudang','kasir'].includes(user.role) && validEmail(user.email);
 }
 async function issueOtpChallenge(user, cfg) {
   const now = nowMs();
@@ -919,9 +919,9 @@ app.post('/api/login', async (req, res) => {
     return err(res, 401, 'Username atau password salah.');
   }
   db.prepare('UPDATE users SET failed_attempts = 0, locked_until = 0 WHERE id = ?').run(user.id);
-  // OTP email khusus Super Admin/Admin setelah password benar. Selama
-  // pengirim belum lengkap/aktif atau admin belum punya email, login
-  // password saja. SF/Kasir/Admin Gudang tidak pernah kena OTP.
+  // OTP email Super Admin/Admin/Admin Gudang/Kasir setelah password
+  // benar. Selama pengirim belum lengkap/aktif atau user belum punya
+  // email, login password saja. SF tidak pernah kena OTP.
   const otpCfg = otpEmailConfig();
   if (otpRequiredFor(user, otpCfg)) {
     try {
@@ -1087,7 +1087,7 @@ app.post('/api/otp-email', requireRole('superadmin'), (req, res) => {
   setSetting('otp_email', JSON.stringify(next));
   const out = otpSettingsResponse();
   out.message = out.active
-    ? 'OTP email aktif untuk Super Admin dan Admin yang punya email. Coba keluar lalu masuk lagi untuk memastikan.'
+    ? 'OTP email aktif untuk Super Admin, Admin, Admin Gudang, dan Kasir yang punya email. Coba keluar lalu masuk lagi untuk memastikan.'
     : 'Pengaturan OTP email tersimpan. Selama belum aktif/lengkap, login admin cukup password.';
   res.json(out);
 });
@@ -1100,7 +1100,7 @@ app.post('/api/otp-email/test', requireRole('superadmin'), async (req, res) => {
   try {
     await sendOtpEmail(cfg, to, 'Email tes OTP Aplikasi Perdana Telkomsel',
       'Email tes ini membuktikan pengirim OTP Aplikasi Perdana Telkomsel bekerja. ' +
-      'Tidak ada kode di email ini; kode OTP hanya dikirim saat Super Admin/Admin login.');
+      'Tidak ada kode di email ini; kode OTP hanya dikirim saat login.');
   } catch (e) {
     return err(res, 503, 'Email tes gagal dikirim: ' + e.message);
   }

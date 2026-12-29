@@ -629,7 +629,7 @@ function viewSetup() {
   $app.innerHTML = authCardHtml('BUAT SUPER ADMIN', 'Aplikasi Perdana & Voucher', `
       <label>Nama</label><input id="f-name" autocomplete="name" placeholder="Nama admin">
       <label>Username</label><input id="f-username" autocomplete="username" placeholder="admin">
-      <label>Email (untuk OTP login admin, opsional)</label><input id="f-email" type="email" autocomplete="email" placeholder="nama@email.com">
+      <label>Email (untuk OTP login, opsional)</label><input id="f-email" type="email" autocomplete="email" placeholder="nama@email.com">
       <label>Password (minimal 8 karakter)</label><input id="f-password" type="password" autocomplete="new-password">
       <button class="primary auth-btn" id="btn-setup">BUAT AKUN ADMIN</button>
       <p class="auth-foot">Buat akun Super Admin pertama untuk mulai memakai aplikasi. Super Admin membuka semua menu termasuk Pengguna.</p>`);
@@ -711,12 +711,12 @@ function viewLogin() {
   document.getElementById('f-password').addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
 }
 
-// OTP email setelah password (khusus Super Admin/Admin): kode 6 digit
+// OTP email setelah password (Super Admin/Admin/Gudang/Kasir): kode 6 digit
 // berlaku 5 menit, sekali pakai. Kirim ulang dibatasi jeda dari server.
 function viewOtp(challenge) {
   $tabbar.hidden = true;
   let wait = challenge.resendAfterSeconds || 60;
-  $app.innerHTML = authCardHtml('KODE OTP', 'Verifikasi login admin', `
+  $app.innerHTML = authCardHtml('KODE OTP', 'Verifikasi login', `
       <p class="small muted">Password benar. Kode OTP 6 digit sudah dikirim ke
       <b>${esc(challenge.emailMasked || 'email Anda')}</b> dan berlaku 5 menit.
       Periksa kotak masuk (termasuk folder spam).</p>
@@ -1920,7 +1920,7 @@ async function viewPengguna() {
       ${data.users.map((u) => `<div class="list-item stack-mobile user-row"><div class="grow">
         <b>${esc(u.name || u.username)}</b><br><span class="badge ${(u.role === 'admin' || u.role === 'superadmin') ? 'red' : u.role === 'gudang' ? 'amber' : u.role === 'kasir' ? 'blue' : 'green'}">${esc(ROLE_LABEL[u.role] || u.role)}</span>
         ${u.active ? '' : '<span class="badge amber">Nonaktif</span>'}<br>
-        <span class="small muted">@${esc(u.username)}${u.email ? ' · ' + esc(u.email) : ''}${u.sfName ? ' · SF ' + esc(u.sfName) : ''}${u.regency ? ' · Kabupaten ' + esc(u.regency) : ''}${(u.role === 'kasir' || u.role === 'gudang') && !u.regency ? ' · <span class="warn">kabupaten belum diatur</span>' : ''}${(u.role === 'admin' || u.role === 'superadmin') && !u.email ? ' · <span class="warn">email belum diisi (OTP tidak berlaku)</span>' : ''}</span>
+        <span class="small muted">@${esc(u.username)}${u.email ? ' · ' + esc(u.email) : ''}${u.sfName ? ' · SF ' + esc(u.sfName) : ''}${u.regency ? ' · Kabupaten ' + esc(u.regency) : ''}${(u.role === 'kasir' || u.role === 'gudang') && !u.regency ? ' · <span class="warn">kabupaten belum diatur</span>' : ''}${['admin','superadmin','gudang','kasir'].includes(u.role) && !u.email ? ' · <span class="warn">email belum diisi (OTP tidak berlaku)</span>' : ''}</span>
       </div>
       <div class="list-actions"><button class="ghost small" data-user-edit="${u.id}">Ubah</button>
       <button class="danger small" data-user-del="${u.id}">Hapus</button></div></div>`).join('')}
@@ -1987,21 +1987,21 @@ async function viewPengguna() {
       <p class="small muted" id="rst-result"></p>
     </div>
 
-    <h2>OTP Email Login Admin</h2>
+    <h2>OTP Email Login</h2>
     <div class="card">
-      <p class="small muted">Setelah password benar, <b>Super Admin dan Admin</b> menerima kode OTP
-      6 digit lewat email (berlaku 5 menit, sekali pakai). SF, Kasir, dan Admin Gudang cukup password.
-      Selama pengirim belum lengkap/aktif atau admin belum punya email, login admin tetap password saja.
-      Isi email tiap admin lewat tombol Ubah pada daftar user di atas.</p>
+      <p class="small muted">Setelah password benar, <b>Super Admin, Admin, Admin Gudang, dan Kasir</b> menerima kode OTP
+      6 digit lewat email (berlaku 5 menit, sekali pakai). SF cukup password.
+      Selama pengirim belum lengkap/aktif atau user belum punya email, login tetap password saja.
+      Isi email tiap user lewat tombol Ubah pada daftar user di atas.</p>
       ${otp && otp.disabledByEnv ? '<p class="small warn">OTP sedang dinonaktifkan lewat OTP_DISABLED=1 di .env server (jalan pulih pemilik).</p>' : ''}
-      <p class="small">Status: ${otp && otp.active ? '<span class="badge green">Aktif untuk Super Admin &amp; Admin ber-email</span>'
+      <p class="small">Status: ${otp && otp.active ? '<span class="badge green">Aktif untuk Super Admin, Admin, Admin Gudang &amp; Kasir ber-email</span>'
         : otp && otp.enabled && otp.complete ? '<span class="badge amber">Lengkap tapi nonaktif</span>'
         : '<span class="badge amber">Belum aktif</span>'}
       ${otp && otp.missing && otp.missing.length ? `<span class="small muted">Belum lengkap: ${esc(otp.missing.join(', '))}.</span>` : ''}</p>
       ${otp && otp.adminsWithoutEmail && otp.adminsWithoutEmail.length
-        ? `<p class="small warn">Peringatan: admin berikut belum punya email, jadi loginnya tanpa OTP: ${otp.adminsWithoutEmail.map((u) => esc(u.name || u.username) + ' (@' + esc(u.username) + ')').join(', ')}.</p>` : ''}
+        ? `<p class="small warn">Peringatan: user berikut belum punya email, jadi loginnya tanpa OTP: ${otp.adminsWithoutEmail.map((u) => esc(u.name || u.username) + ' (@' + esc(u.username) + ')').join(', ')}.</p>` : ''}
       <label><input type="checkbox" id="otp-enabled" ${otp && otp.enabled ? 'checked' : ''} style="width:auto">
-      Aktifkan OTP email untuk Super Admin &amp; Admin</label>
+      Aktifkan OTP email untuk Super Admin, Admin, Admin Gudang &amp; Kasir</label>
       <label>Pengirim email</label><select id="otp-provider">
         <option value="resend" ${otp && otp.provider === 'resend' ? 'selected' : ''}>Resend (kunci API)</option>
         <option value="brevo" ${otp && otp.provider === 'brevo' ? 'selected' : ''}>Brevo (kunci API)</option>
@@ -2179,7 +2179,7 @@ async function viewPengguna() {
     const box = modal(`<h3 style="margin-top:0">${u.id ? 'Ubah' : 'Tambah'} user</h3>
       <label>Nama</label><input id="u-name" value="${esc(u.name || '')}">
       <label>Username</label><input id="u-username" value="${esc(u.username || '')}" autocomplete="off">
-      <label>Email (wajib untuk Super Admin/Admin bila OTP aktif)</label>
+      <label>Email (wajib untuk role OTP bila OTP aktif)</label>
       <input id="u-email" type="email" value="${esc(u.email || '')}" autocomplete="off" placeholder="nama@email.com">
       <label>Password ${u.id ? '(kosongkan bila tidak diganti)' : '(minimal 8 karakter)'}</label>
       <input id="u-password" type="password" autocomplete="new-password">

@@ -2,7 +2,7 @@
 
 Aplikasi web mandiri untuk penjualan perdana & voucher Telkomsel:
 
-- **OTP email login Admin**: setelah password benar, Super Admin dan Admin yang punya email menerima kode OTP 6 digit lewat email (berlaku 5 menit, sekali pakai, batas percobaan dan kirim ulang); SF/Kasir/Admin Gudang cukup password. Pengirim diatur Super Admin di menu **Pengguna → OTP Email Login Admin**: Resend/Brevo dengan kunci API, atau SMTP langsung dari server paket ini (mis. Gmail dengan kata sandi aplikasi, port 587 STARTTLS atau 465 TLS), lengkap tombol kirim email tes dan peringatan admin yang belum punya email. Selama pengirim belum lengkap/aktif atau admin belum punya email, login tetap password saja. Kunci API/password SMTP tidak pernah dikirim ke browser. Jalan pulih pemilik bila email bermasalah: `OTP_DISABLED=1` di `.env` lalu restart.
+- **OTP email login**: setelah password benar, Super Admin, Admin, Admin Gudang, dan Kasir yang punya email menerima kode OTP 6 digit lewat email (berlaku 5 menit, sekali pakai, batas percobaan dan kirim ulang); SF cukup password. Pengirim diatur Super Admin di menu **Pengguna → OTP Email Login Admin**: Resend/Brevo dengan kunci API, atau SMTP langsung dari server paket ini (mis. Gmail dengan kata sandi aplikasi, port 587 STARTTLS atau 465 TLS), lengkap tombol kirim email tes dan peringatan user role OTP yang belum punya email. Selama pengirim belum lengkap/aktif atau user belum punya email, login tetap password saja. Kunci API/password SMTP tidak pernah dikirim ke browser. Jalan pulih pemilik bila email bermasalah: `OTP_DISABLED=1` di `.env` lalu restart.
 - **Login wajib**: saat website pertama dibuka hanya form login yang tampil (kartu di tengah layar, header merah LOGIN; termasuk buat akun admin pertama dengan gaya kartu sama); menu baru muncul setelah login sesuai role. Tanpa login server tidak mengirim data produk/stok/penjualan, dan tidak ada katalog publik.
 - **Print penjualan SF**: ikon printer di riwayat Jualan SF dan tiap transaksi menu Kasir/Laporan membuka pratinjau bukti penjualan bersih berkop **PT Cahaya Gemilang Cellular** (tanggal, SF, outlet, metode pembayaran, rincian produk, qty, harga, total, kolom tanda tangan SF & outlet (tanpa kolom SN/MSISDN)); tombol **Print laporan** di Kasir/Laporan mencetak laporan sesuai filter aktif lengkap ringkasan per metode pembayaran dan rincian per SF. Dari pratinjau bukti, tombol **Print** mengirim struk langsung ke printer thermal Bluetooth 58mm/80mm (ESC/POS lewat Web Bluetooth, Chrome Android; lebar kertas dan printer terakhir diingat di perangkat, ada tombol **Ganti printer**; browser tanpa Web Bluetooth diarahkan ke Cetak/Simpan PDF). Dari pratinjau juga bisa cetak ke printer biasa atau simpan PDF, dan menu/tombol aplikasi tidak ikut tercetak. Admin utama bisa mengubah kop & format cetakan (nama perusahaan, alamat, telepon, teks kop tambahan, catatan kaki) di menu **Pengguna → Kop & Format Cetakan** dengan pratinjau kop langsung; perubahan berlaku pada cetakan berikutnya untuk semua role, dan hak kabupaten kasir/Admin Gudang tetap berlaku pada data yang dicetak.
 - **PWA (pasang di HP)**: aplikasi bisa dipasang di layar utama HP Android/iPhone seperti aplikasi (nama bawaan "Perdana Telkomsel", ikon merah, layar penuh). Judulnya bisa diganti Super Admin di menu **Pengguna → Nama Aplikasi PWA** (nama panjang + nama pendek ikon; manifest dilayani dinamis, judul tab dan kartu pasang ikut berubah; HP yang sudah memasang perlu pasang ulang agar nama ikon berubah). Kartu petunjuk pasang ada di bawah form login dan tombol ikon HP di header; tombol **Pasang aplikasi** muncul bila browser mendukung, selain itu ikuti langkah menu browser. Syaratnya alamat HTTPS (domain sendiri/Cloudflare Tunnel). Service worker hanya meng-cache aset statis, data penjualan dan sesi tidak di-cache.
@@ -143,13 +143,13 @@ Ikuti petunjuknya (pilih redirect HTTP → HTTPS). Sertifikat diperpanjang otoma
    memeriksa username/password; Secret Key tidak pernah dikirim ke browser.
    Selama key belum diisi login berjalan seperti biasa. Setelah mengaktifkan,
    coba keluar lalu masuk lagi untuk memastikan captcha bekerja.
-7. (Opsional, disarankan) **OTP email untuk Super Admin/Admin**: isi email tiap
-   akun Super Admin/Admin di menu **Pengguna** (tombol Ubah user), lalu atur
+7. (Opsional, disarankan) **OTP email untuk Super Admin/Admin/Admin Gudang/Kasir**: isi email tiap
+   akun Super Admin/Admin/Admin Gudang/Kasir di menu **Pengguna** (tombol Ubah user), lalu atur
    pengirim di **Pengguna → OTP Email Login Admin** — Resend/Brevo (kunci API)
    atau SMTP (mis. Gmail `smtp.gmail.com` port 587 dengan kata sandi aplikasi).
    Kirim email tes dulu, aktifkan, lalu coba keluar dan masuk lagi: setelah
    password benar, kode OTP 6 digit dikirim ke email dan berlaku 5 menit.
-   SF/Kasir/Admin Gudang tidak kena OTP.
+   SF tidak kena OTP; Admin Gudang/Kasir tanpa email tetap login password saja.
 
 ## 9. Backup database
 
